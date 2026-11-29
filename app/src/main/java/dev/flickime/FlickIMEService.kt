@@ -1483,6 +1483,11 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
                 mode = if (mode == Mode.KANA) Mode.ALPHA else Mode.KANA
                 applyMode()
             }
+            Action.ToAlpha -> {
+                if (reading.isNotEmpty()) { if (selected >= 0) commitCandidate(selected) else commitKana() }
+                mode = Mode.ALPHA
+                applyMode()
+            }
             Action.Input -> Unit
         }
     }
