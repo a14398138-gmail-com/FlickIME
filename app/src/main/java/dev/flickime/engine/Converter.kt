@@ -752,8 +752,11 @@ class Converter(
             if (history.isBlocked(r, s)) return
             if (out.size < limit && s !in out) out[s] = Candidate(s, reading.length, Candidate.Kind.PREDICTION, fullReading = r)
         }
-        history.completions(reading, limit).forEach { (r, s, _) -> add(r, s) }
-        userDict.completions(reading).take(limit).forEach { (r, s) -> add(r, s) }
+        // on a 12-key pad ゛ / ゜ / 小 come after the kana (し → じ, つ → っ): while the last kana may still change,
+        // its other forms predict too (まし already finds 真面目にやって, which まじ will)
+        val alts = Kana.lastKanaForms(reading)
+        alts.flatMap { history.completions(it, limit) }.sortedByDescending { it.third }.forEach { (r, s, _) -> add(r, s) }
+        alts.flatMap { userDict.completions(it).take(limit) }.forEach { (r, s) -> add(r, s) }
         if (reading.length >= 2) {
             val best = sentences(reading, context).firstOrNull()
             // the converted text so far + a likely particle / auxiliary (聞いた → 聞いたけど), ranked by the LM
@@ -896,6 +899,19 @@ fun singleKanjiTable(text: String): Map<String, String> = HashMap<String, String
 }
 
 object Kana {
+    private val forms: Map<Char, String> = buildMap {
+        fun group(g: String) = g.forEach { put(it, g) }
+        listOf("かが", "きぎ", "くぐ", "けげ", "こご", "さざ", "しじ", "すず", "せぜ", "そぞ", "ただ", "ちぢ", "つづっ", "てで", "とど",
+            "はばぱ", "ひびぴ", "ふぶぷ", "へべぺ", "ほぼぽ", "うゔぅ", "あぁ", "いぃ", "えぇ", "おぉ", "やゃ", "ゆゅ", "よょ", "わゎ").forEach(::group)
+    }
+
+    /** [reading] first, then the same with its last kana in its other ゛ / ゜ / small forms. */
+    fun lastKanaForms(reading: String): List<String> {
+        val g = reading.lastOrNull()?.let { forms[it] } ?: return listOf(reading)
+        val head = reading.dropLast(1)
+        return listOf(reading) + g.filter { it != reading.last() }.map { head + it }
+    }
+
     fun toKatakana(s: String) = buildString {
         for (ch in s) append(if (ch in 'ぁ'..'ゖ') ch + 0x60 else ch)
     }

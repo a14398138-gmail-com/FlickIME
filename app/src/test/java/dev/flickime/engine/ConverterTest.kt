@@ -197,4 +197,13 @@ class ConverterTest {
         assertTrue("i" in conv.candidates("あい").map { it.surface })
         assertEquals(null, LetterSpell.spell("ありがとう"))
     }
+
+    @Test fun predictsThroughDakutenStillToCome() {
+        assertEquals(listOf("まし", "まじ"), Kana.lastKanaForms("まし"))
+        conv.history.clear()
+        repeat(3) { conv.history.learn("まじめにやって", "真面目にやって") }
+        assertTrue(conv.predictions("まし").any { it.surface == "真面目にやって" })
+        assertTrue(conv.predictions("まじ").any { it.surface == "真面目にやって" })
+        conv.history.clear()
+    }
 }
