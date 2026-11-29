@@ -126,6 +126,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
     private lateinit var candScroll: SwipeHorizontalScrollView
     private lateinit var log: CommitLog
     private lateinit var expandButton: TextView
+    private var showExpandButton = true
     private lateinit var panel: SwipeScrollView
     private lateinit var flow: FlowLayout
     private var expanded = false
@@ -1226,6 +1227,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
 
     override fun onStartInputView(info: EditorInfo, restarting: Boolean) {
         rainbow = Prefs.rainbowComposing(this)
+        showExpandButton = Prefs.expandButton(this)
         super.onStartInputView(info, restarting)
         // rebuild the view when the theme was switched in settings
         if (::theme.isInitialized && themeKey != Prefs.themeKey(this)) setInputView(onCreateInputView())
@@ -1780,7 +1782,11 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
             tv.setTextColor(if (c.kind == Candidate.Kind.ENGLISH) theme.englishText else fgColor())
             tv.setBackgroundColor(if (i == selected) theme.selectedBg else Color.TRANSPARENT)
         }
-        expandButton.visibility = if (candidates.isEmpty()) View.INVISIBLE else View.VISIBLE
+        expandButton.visibility = when {
+            !showExpandButton -> View.GONE
+            candidates.isEmpty() -> View.INVISIBLE
+            else -> View.VISIBLE
+        }
         updateBarButtons()
         if (clipOpen && candidates.isNotEmpty()) showClips(false)
         if (candidates.isEmpty()) expand(false) else if (expanded) renderPanel()

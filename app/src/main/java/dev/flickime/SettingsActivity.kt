@@ -205,6 +205,12 @@ class SettingsActivity : Activity() {
             check(9100 + Prefs.barRows(this@SettingsActivity))
             setOnCheckedChangeListener { _, id -> Prefs.setBarRows(this@SettingsActivity, id - 9100) }
         })
+        col.addView(Switch(this).apply {
+            text = "候補バーの右端に ▾（候補一覧）ボタンを出す"
+            isChecked = Prefs.expandButton(this@SettingsActivity)
+            setOnCheckedChangeListener { _, v -> Prefs.setExpandButton(this@SettingsActivity, v) }
+        })
+        col.addView(text("消しても、候補バーを上にスワイプすれば一覧が開きます（下にスワイプで閉じる）。", 13f))
 
         col.addView(text("遊び", 20f))
         col.addView(Switch(this).apply {

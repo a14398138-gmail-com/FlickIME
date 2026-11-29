@@ -93,6 +93,9 @@ object Prefs {
     /** Rows of candidates in the bar (portrait, docked): 1–3. */
     fun barRows(c: Context) = p(c).getInt("bar_rows", 1).coerceIn(1, 3)
     fun setBarRows(c: Context, v: Int) = p(c).edit().putInt("bar_rows", v.coerceIn(1, 3)).apply()
+    /** The ▾ button that pulls up the candidate list (the list also opens by swiping the bar up). */
+    fun expandButton(c: Context) = p(c).getBoolean("expand_button", true)
+    fun setExpandButton(c: Context, v: Boolean) = p(c).edit().putBoolean("expand_button", v).apply()
     fun floatPos(c: Context) = p(c).getFloat("float_x" + sfx(c), -1f) to p(c).getFloat("float_y" + sfx(c), -1f)
     fun setFloatPos(c: Context, x: Float, y: Float) =
         p(c).edit().putFloat("float_x" + sfx(c), x).putFloat("float_y" + sfx(c), y).apply()
