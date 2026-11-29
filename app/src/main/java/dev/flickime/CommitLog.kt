@@ -90,6 +90,9 @@ object Prefs {
     /** Floating card width over the portrait screen width (per orientation); -1 = default. */
     fun floatScale(c: Context) = p(c).getFloat("float_scale" + sfx(c), -1f)
     fun setFloatScale(c: Context, v: Float) = p(c).edit().putFloat("float_scale" + sfx(c), v).apply()
+    /** Rows of candidates in the bar (portrait, docked): 1–3. */
+    fun barRows(c: Context) = p(c).getInt("bar_rows", 1).coerceIn(1, 3)
+    fun setBarRows(c: Context, v: Int) = p(c).edit().putInt("bar_rows", v.coerceIn(1, 3)).apply()
     fun floatPos(c: Context) = p(c).getFloat("float_x" + sfx(c), -1f) to p(c).getFloat("float_y" + sfx(c), -1f)
     fun setFloatPos(c: Context, x: Float, y: Float) =
         p(c).edit().putFloat("float_x" + sfx(c), x).putFloat("float_y" + sfx(c), y).apply()
@@ -103,7 +106,7 @@ object Prefs {
     fun glassTheme(c: Context) = p(c).getBoolean("glass", false)
     fun setGlassTheme(c: Context, v: Boolean) = p(c).edit().putBoolean("glass", v).apply()
     /** Changes whenever the look changes, so the keyboard knows to rebuild. */
-    fun themeKey(c: Context) = "${glassTheme(c)}:${p(c).getLong("bg", 0)}:${glassParams(c)}"
+    fun themeKey(c: Context) = "${glassTheme(c)}:${p(c).getLong("bg", 0)}:${glassParams(c)}:${barRows(c)}"
     fun glassParams(c: Context): GlassParams =
         GlassParams.fields.fold(GlassParams()) { acc, f -> acc.with(f.first, p(c).getInt("glass_${f.first}", 100)) }
     fun setGlassParams(c: Context, g: GlassParams) = p(c).edit().apply {

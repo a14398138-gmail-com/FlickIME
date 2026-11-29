@@ -194,6 +194,18 @@ class SettingsActivity : Activity() {
             confirm("クリップボード履歴をすべて削除しますか？") { ClipStore.clear(this); toast("削除しました") }
         })
 
+        col.addView(text("候補バー", 20f))
+        col.addView(text("候補を何段で並べるか（縦画面のとき。横画面とフローティングは1段）。2段以上では、入らない候補は ▾ の一覧に出ます。", 13f))
+        col.addView(android.widget.RadioGroup(this).apply {
+            orientation = android.widget.RadioGroup.HORIZONTAL
+            for (n in 1..3) addView(android.widget.RadioButton(this@SettingsActivity).apply {
+                id = 9100 + n; text = "${n}段"; textSize = 16f
+                setPadding(0, 0, (24 * resources.displayMetrics.density).toInt(), 0)
+            })
+            check(9100 + Prefs.barRows(this@SettingsActivity))
+            setOnCheckedChangeListener { _, id -> Prefs.setBarRows(this@SettingsActivity, id - 9100) }
+        })
+
         col.addView(text("遊び", 20f))
         col.addView(Switch(this).apply {
             text = "変換前の文字を虹色に光らせる（流れる）"

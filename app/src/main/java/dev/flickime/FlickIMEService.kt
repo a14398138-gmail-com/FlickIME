@@ -13,6 +13,7 @@ import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.HorizontalScrollView
@@ -121,7 +122,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
     private val main = Handler(Looper.getMainLooper())
 
     private lateinit var keyboard: KeyboardView
-    private lateinit var candRow: LinearLayout
+    private lateinit var candRow: BarRows
     private lateinit var candScroll: SwipeHorizontalScrollView
     private lateinit var log: CommitLog
     private lateinit var expandButton: TextView
@@ -485,7 +486,9 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
 
     private val landscape get() =
         resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
-    private fun barHeightDp() = if (landscape) 36f else 44f
+    /** Candidate rows (setting, portrait docked only; landscape and floating keep one). */
+    private fun barRows() = if (landscape || Prefs.floating(this)) 1 else Prefs.barRows(this)
+    private fun barHeightDp() = if (landscape) 36f else barRows().let { if (it == 1) 44f else 36f * it }
 
     /** Keep the app visible in landscape instead of switching to the full-screen text box. */
     override fun onEvaluateFullscreenMode(): Boolean = false
@@ -547,9 +550,24 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         if (showChip) clipChip.text = "📋 " + recent!!.text.replace('\n', ' ').take(30)
     }
 
-    private fun pasteClip(text: String) {
+    private fun pasteClip(stored: String) {
         if (reading.isNotEmpty()) commitKana()
-        currentInputConnection?.commitText(text, 1)
+        // the system clipboard's own copy when it is the same clip (never shorter than ours)
+        val sys = runCatching {
+            clipboard.primaryClip?.let { c -> (0 until c.itemCount).joinToString("\n") { c.getItemAt(it).coerceToText(this).toString() }.trim() }
+        }.getOrNull()
+        val text = if (sys != null && sys.length >= stored.length && sys.startsWith(stored.take(40))) sys else stored
+        val ic = currentInputConnection ?: return
+        // long text in pieces: some editors (web pages) drop the rest of one very long commit
+        ic.beginBatchEdit()
+        var i = 0
+        while (i < text.length) {
+            var j = minOf(text.length, i + 1000)
+            if (j < text.length && Character.isHighSurrogate(text[j - 1])) j--
+            ic.commitText(text.substring(i, j), 1)
+            i = j
+        }
+        ic.endBatchEdit()
         recentClipShownUntil = 0
         showClips(false)
         updateBarButtons()
@@ -845,9 +863,11 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
             root.setBackgroundColor(theme.background)
         }
         val bar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        candRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        candRow = BarRows(this).apply { rows = barRows() }
         candScroll = SwipeHorizontalScrollView(this).apply {
             suppress = { dragging != null }
+            // several rows wrap at the bar's width instead of scrolling
+            isFillViewport = candRow.rows > 1
             isHorizontalScrollBarEnabled = false
             addView(candRow)
             onSwipeUp = { if (candidates.isNotEmpty()) { expand(true); true } else false }
@@ -1750,7 +1770,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         while (barViews.size < shown.size) {
             val tv = candidateView(barViews.size, Candidate("", 0, Candidate.Kind.WORD), false)
             barViews.add(tv)
-            candRow.addView(tv, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.MATCH_PARENT))
+            candRow.addView(tv, ViewGroup.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT))
         }
         barViews.forEachIndexed { i, tv ->
             val c = shown.getOrNull(i)
