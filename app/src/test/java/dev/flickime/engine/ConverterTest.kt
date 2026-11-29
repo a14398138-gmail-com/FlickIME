@@ -189,4 +189,12 @@ class ConverterTest {
         assertTrue(h.isBlocked(r, s))
         conv.history.clear()
     }
+
+    @Test fun spellsEnglishInKana() {
+        assertEquals(listOf("e", "l", "i", "5"), LetterSpell.spell("いーえるあいふぁいぶ"))
+        val c = conv.candidates("いーえるあいふぁいぶ").map { it.surface }
+        assertTrue(c.indexOf("eli5") in 0..2 && "ELI5" in c)
+        assertTrue("i" in conv.candidates("あい").map { it.surface })
+        assertEquals(null, LetterSpell.spell("ありがとう"))
+    }
 }

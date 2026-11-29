@@ -423,7 +423,8 @@ class Converter(
     /** Paths taken from the lattice, and how many of them (best by the LM) are kept for zenz. */
     // search wider than what zenz scores: the cheapest path can hide from the 8-path A* behind its
     // Viterbi heuristic (真空|ライン vs 真空|ら|院), and the extra paths only cost trigram lookups
-    var nbestSearch = 16
+    // 24 (from the GLM loop of 11/29): full log ksr +0.4 / +0.5, one +0.1 / +0.2 (dev / test)
+    var nbestSearch = 24
     var nbestKeep = NBEST
 
     /** Add zenz's greedy generation to the candidates it scores (tuning knobs). */
@@ -677,11 +678,18 @@ class Converter(
         // the bare kana reading has its own candidate further down; as a word it only wastes a bar slot
         val full = words(reading, limit).filter { it != reading }
         add(Candidate(lead.surface, n, Candidate.Kind.SENTENCE, path))
+        // English spelled in kana (いーえるあいふぁいぶ → eli5): right after the best guess when it takes
+        // two or more letters; a single letter name (あい → i) only after the words
+        val spelled = LetterSpell.spell(reading)?.joinToString("")
+        if (spelled != null && spelled.length >= 2) {
+            add(Candidate(spelled, n, Candidate.Kind.ENGLISH)); add(Candidate(spelled.uppercase(), n, Candidate.Kind.ENGLISH))
+        }
         // what the user has picked for this exact reading before, dictionary or not
         history.picks(reading, 3).forEach { add(Candidate(it, n, Candidate.Kind.WORD)) }
         val preds = predictions(reading, context)
-        // other whole-sentence readings when the reading spans several words
-        fun addAltSentences() { if (path.size >= 2) ranked.drop(1).filter { it !== lead }.take(2).forEach { add(Candidate(it.surface, n, Candidate.Kind.SENTENCE, it.segments)) } }
+        // other whole-sentence readings when the reading spans several words: zenz's top five in all
+        // (GLM loop of 11/29; with N-best 24: test one 98.0 -> 98.3, miss 1.1 -> 0.5)
+        fun addAltSentences() { if (path.size >= 2) ranked.drop(1).filter { it !== lead }.take(4).forEach { add(Candidate(it.surface, n, Candidate.Kind.SENTENCE, it.segments)) } }
         // nothing converts the reading (ありが, よろし): a word still being typed, so its two best completions
         // come right after it; otherwise the reading is fully spelled and exact conversions come first
         if (top.surface == reading || top.surface == Kana.toKatakana(reading)) preds.take(2).forEach { add(it) }
@@ -710,6 +718,7 @@ class Converter(
         en.forEach { add(Candidate(it, n, Candidate.Kind.ENGLISH)) }
         sym.forEach { add(Candidate(it, n, Candidate.Kind.SYMBOL)) }
         kanjiOf(reading).forEach { add(Candidate(it, n, Candidate.Kind.WORD)) }
+        if (spelled != null && spelled.length == 1) { add(Candidate(spelled, n, Candidate.Kind.ENGLISH)); add(Candidate(spelled.uppercase(), n, Candidate.Kind.ENGLISH)) }
         addDictPredictions()
 
         // first segment of the best path, then other prefixes (longest first)
