@@ -19,6 +19,8 @@ import java.nio.channels.FileChannel
  *           3 + its length if it is not offered at all. Cost is compared to typing everything + 1 tap.
  *   saved = keystrokes saved when only the exact committed surface counts as a prediction
  *   hit   = targets offered as a prediction before the reading was complete
+ * Typing is replayed key press by key press on the 12-key pad (Kana.keyStates): じ is し then ゛, so the
+ * state まし on the way to まじ is looked at too, and ゛ / ゜ / 小 presses count as keys.
  * "In the bar" = visible without scrolling, by width as in ConvEval (BAR_DP dp, default 380); PREDEVAL_BAR=n
  * switches back to "the first n candidates".
  *   first1 = targets offered from the first character
@@ -50,17 +52,21 @@ object PredEval {
         }
 
         var simCost = 0; var simBase = 0
-        /** Simulated taps for entering [surface] (reading [reading]) after [ctx0]. */
+        /**
+         * Simulated key presses for entering [surface] (reading [reading]) after [ctx0], on the 12-key pad:
+         * one press per kana, plus one per ゛ / ゜ / 小 (じ = し + ゛), and the candidates are looked at after
+         * every press, so the states before a ゛ (まし on the way to まじ) count too.
+         */
         fun simulate(reading: String, surface: String, ctx0: String): Int {
             var r = reading; var sf = surface; var ctx = ctx0; var cost = 0
             outer@ while (r.isNotEmpty()) {
-                for (k in 1..r.length) {
-                    val typed = r.substring(0, k)
+                val states = Kana.keyStates(r)
+                for ((si, typed) in states.withIndex()) {
                     cost++
-                    if (k < r.length) {
+                    if (si < states.size - 1) {
                         val pick = shownOf(conv.candidates(typed, ctx)).filter {
-                            it.kind == Candidate.Kind.PREDICTION && it.fullReading != null && it.fullReading.length > k &&
-                                r.startsWith(it.fullReading) && sf.startsWith(it.surface)
+                            it.kind == Candidate.Kind.PREDICTION && it.fullReading != null && r.startsWith(it.fullReading) &&
+                                sf.startsWith(it.surface) && Kana.keyStates(it.fullReading).size > si + 1 // saves presses
                         }.maxByOrNull { it.fullReading!!.length }
                         if (pick != null) {
                             cost++
@@ -93,11 +99,13 @@ object PredEval {
             val id = f[0]; val reading = unesc(f[3]); val surface = unesc(f[4]); val ctx = unesc(f.getOrElse(6) { "" })
             if (f[2] == "1" && f[1] == split) {
                 targets++
-                val n = reading.length
+                // key presses on the 12-key pad (じ = し + ゛), and the text after each of them
+                val states = Kana.keyStates(reading)
+                val n = states.size
                 keys += n
                 var firstAt = -1
                 for (k in 1 until n) {
-                    val shown = shownOf(conv.candidates(reading.substring(0, k), ctx))
+                    val shown = shownOf(conv.candidates(states[k - 1], ctx))
                     if (shown.any { it.kind == Candidate.Kind.PREDICTION && it.surface == surface }) { firstAt = k; break }
                 }
                 if (firstAt > 0) { hit++; saved += n - firstAt; if (firstAt == 1) first1++ }

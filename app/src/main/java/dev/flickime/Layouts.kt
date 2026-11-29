@@ -139,11 +139,7 @@ object Layouts {
 
     fun of(mode: Mode) = when (mode) { Mode.KANA -> kana; Mode.ALPHA -> qwerty; Mode.NUMBER -> number }
 
-    private val dakutenCycles = listOf(
-        "かが", "きぎ", "くぐ", "けげ", "こご", "さざ", "しじ", "すず", "せぜ", "そぞ",
-        "ただ", "ちぢ", "つっづ", "てで", "とど", "はばぱ", "ひびぴ", "ふぶぷ", "へべぺ", "ほぼぽ",
-        "あぁ", "いぃ", "うぅゔ", "えぇ", "おぉ", "やゃ", "ゆゅ", "よょ", "わゎ",
-    )
+    private val dakutenCycles = dev.flickime.engine.Kana.KEY_CYCLES
     private val dakutenNext: Map<Char, Char> = buildMap {
         for (c in dakutenCycles) for (i in c.indices) put(c[i], c[(i + 1) % c.length])
     }

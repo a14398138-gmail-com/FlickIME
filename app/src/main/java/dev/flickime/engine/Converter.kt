@@ -753,7 +753,10 @@ class Converter(
             if (out.size < limit && s !in out) out[s] = Candidate(s, reading.length, Candidate.Kind.PREDICTION, fullReading = r)
         }
         // on a 12-key pad ゛ / ゜ / 小 come after the kana (し → じ, つ → っ): while the last kana may still change,
-        // its other forms predict too (まし already finds 真面目にやって, which まじ will)
+        // its other forms predict too (まし already finds 真面目にやって, which まじ will). Own words only:
+        // with key-by-key replay (11/23-28) ksr 9.8 -> 10.4 dev, 4.2 -> 4.3 test; dictionary words too
+        // added 0.1 ksr but cost 0.1 of one-action commits
+
         val alts = Kana.lastKanaForms(reading)
         alts.flatMap { history.completions(it, limit) }.sortedByDescending { it.third }.forEach { (r, s, _) -> add(r, s) }
         alts.flatMap { userDict.completions(it).take(limit) }.forEach { (r, s) -> add(r, s) }
@@ -899,6 +902,32 @@ fun singleKanjiTable(text: String): Map<String, String> = HashMap<String, String
 }
 
 object Kana {
+    /** The ゛ / ゜ / 小 key's cycles on the 12-key pad: each press moves to the next form. */
+    val KEY_CYCLES = listOf(
+        "かが", "きぎ", "くぐ", "けげ", "こご", "さざ", "しじ", "すず", "せぜ", "そぞ",
+        "ただ", "ちぢ", "つっづ", "てで", "とど", "はばぱ", "ひびぴ", "ふぶぷ", "へべぺ", "ほぼぽ",
+        "あぁ", "いぃ", "うぅゔ", "えぇ", "おぉ", "やゃ", "ゆゅ", "よょ", "わゎ",
+    )
+    private val cycleOf: Map<Char, String> = buildMap { for (c in KEY_CYCLES) for (ch in c) put(ch, c) }
+
+    /**
+     * What the text being composed looks like after each key press when [reading] is typed on the 12-key
+     * pad: じ is し and then ゛, so まじ passes through ま, まし, まじ.
+     */
+    fun keyStates(reading: String): List<String> {
+        val out = ArrayList<String>()
+        val sb = StringBuilder()
+        for (ch in reading) {
+            val cyc = cycleOf[ch]
+            if (cyc == null) { sb.append(ch); out.add(sb.toString()); continue }
+            for (i in 0..cyc.indexOf(ch)) {
+                if (i == 0) sb.append(cyc[0]) else sb.setCharAt(sb.length - 1, cyc[i])
+                out.add(sb.toString())
+            }
+        }
+        return out
+    }
+
     private val forms: Map<Char, String> = buildMap {
         fun group(g: String) = g.forEach { put(it, g) }
         listOf("かが", "きぎ", "くぐ", "けげ", "こご", "さざ", "しじ", "すず", "せぜ", "そぞ", "ただ", "ちぢ", "つづっ", "てで", "とど",

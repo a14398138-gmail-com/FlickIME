@@ -33,7 +33,7 @@ FAST=1 tools/loop/eval_all.sh dev x  # 主指標だけ（試行中の素早い�
   - `| conv` 以降は、答えが読みと違うもの（変換）だけで測った `vis`（バーに見えている割合）/ `top1` / `mrr` / `miss`（候補に無い割合）/ `barN`（バーに見えている候補数）。ひらがなのままの答えは候補の順位に関係なく Enter で済むので、ひらがなを何位に置いても主指標は変わらない。
 - `CONVEVAL set=ajimee` — 公開ベンチ（AJIMEE-Bench、200 文）。**回帰チェック用**。
 - `CONVEVAL set=casual` — 口語 50 文（`tools/eval/casual.tsv`）。**回帰チェック用**。
-- `PREDEVAL split=dev ... ksr=...` — 打ちかけの予測変換の指標（キー入力の節約率）。今回の主目的ではない。**大きく壊さないことだけを確認する**。
+- `PREDEVAL split=dev ... ksr=...` — 打ちかけの予測変換の指標（キー入力の節約率）。12キーの押し方どおりに1キーずつ再生する（じ＝し＋゛ なので、まじ の途中の まし も通る。゛゜小 も1回と数える）。今回の主目的ではない。**大きく壊さないことだけを確認する**。
 
 明細は `out/<tag>.log_dev.txt` などに出る。各行の形式は `id 読み 正解 rank=順位 bar=見えている数 候補上位8個`（ひらがなのままの答えは `enter`）。`rank` が `-`（候補に無い）か、`bar` より大きい（スクロールが必要）の行が改善の対象。
 
@@ -43,7 +43,7 @@ FAST=1 tools/loop/eval_all.sh dev x  # 主指標だけ（試行中の素早い�
 CONVEVAL set=log split=dev all=383 one=97.4% taps=1.16 | conv n=243 vis=95.9% top1=88.1% miss=2.5%
 CONVEVAL set=ajimee all=200 one=89.0% | conv top1=87.9% miss=7.1%
 CONVEVAL set=casual all=50 one=98.0% | conv top1=93.5% miss=2.2%
-PREDEVAL split=dev ksr=7.2%
+PREDEVAL split=dev ksr=(キー単位で測り直し: 測り直すこと)
 ```
 
 ベースラインの明細で既に分かっている傾向（ヒント。鵜呑みにせず自分で確かめる）:
