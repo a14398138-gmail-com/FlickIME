@@ -928,15 +928,9 @@ object Kana {
         return out
     }
 
-    private val forms: Map<Char, String> = buildMap {
-        fun group(g: String) = g.forEach { put(it, g) }
-        listOf("かが", "きぎ", "くぐ", "けげ", "こご", "さざ", "しじ", "すず", "せぜ", "そぞ", "ただ", "ちぢ", "つづっ", "てで", "とど",
-            "はばぱ", "ひびぴ", "ふぶぷ", "へべぺ", "ほぼぽ", "うゔぅ", "あぁ", "いぃ", "えぇ", "おぉ", "やゃ", "ゆゅ", "よょ", "わゎ").forEach(::group)
-    }
-
     /** [reading] first, then the same with its last kana in its other ゛ / ゜ / small forms. */
     fun lastKanaForms(reading: String): List<String> {
-        val g = reading.lastOrNull()?.let { forms[it] } ?: return listOf(reading)
+        val g = reading.lastOrNull()?.let { cycleOf[it] } ?: return listOf(reading)
         val head = reading.dropLast(1)
         return listOf(reading) + g.filter { it != reading.last() }.map { head + it }
     }
