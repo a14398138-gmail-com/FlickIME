@@ -200,6 +200,8 @@ class ConverterTest {
 
     @Test fun predictsThroughDakutenStillToCome() {
         assertEquals(listOf("まし", "まじ"), Kana.lastKanaForms("まし"))
+        assertEquals(listOf("まじ"), Kana.lastKanaForms("まじ"))
+        assertEquals(listOf("いつ", "いっ", "いづ"), Kana.lastKanaForms("いつ"))
         conv.history.clear()
         repeat(3) { conv.history.learn("まじめにやって", "真面目にやって") }
         assertTrue(conv.predictions("まし").any { it.surface == "真面目にやって" })

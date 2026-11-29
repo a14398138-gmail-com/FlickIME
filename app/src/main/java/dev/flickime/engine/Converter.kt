@@ -928,11 +928,15 @@ object Kana {
         return out
     }
 
-    /** [reading] first, then the same with its last kana in its other ゛ / ゜ / small forms. */
+    /**
+     * [reading] first, then the forms its last kana can still become with more presses of the ゛ / ゜ / 小 key
+     * (し → じ; は → ば, ぱ; つ → っ, づ). Only forward: a kana already changed (じ) is meant as typed.
+     */
     fun lastKanaForms(reading: String): List<String> {
-        val g = reading.lastOrNull()?.let { cycleOf[it] } ?: return listOf(reading)
+        val last = reading.lastOrNull() ?: return listOf(reading)
+        val g = cycleOf[last] ?: return listOf(reading)
         val head = reading.dropLast(1)
-        return listOf(reading) + g.filter { it != reading.last() }.map { head + it }
+        return listOf(reading) + g.substring(g.indexOf(last) + 1).map { head + it }
     }
 
     fun toKatakana(s: String) = buildString {
