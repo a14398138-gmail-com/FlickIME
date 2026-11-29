@@ -208,4 +208,14 @@ class ConverterTest {
         assertTrue(conv.predictions("まじ").any { it.surface == "真面目にやって" })
         conv.history.clear()
     }
+
+    @Test fun repairsMaDakutenSlips() {
+        conv.history.clear()
+        // ゛ meant, ま hit: ありかまとう → ありがとう; ま meant, ゛ hit: いぎす → いきます
+        assertTrue(conv.candidates("ありかまとう").take(2).any { it.surface == "ありがとう" })
+        assertTrue("いきます" in conv.slipReadings("いぎす", emptySet()))
+        // ゛ did nothing after み: すみせん with the hint → すみません
+        assertTrue(conv.candidates("すみせん").let { _ -> conv.missedMaAt = setOf(2); conv.candidates("すみせん") }.take(2).any { it.surface.contains("ません") })
+        conv.missedMaAt = emptySet()
+    }
 }

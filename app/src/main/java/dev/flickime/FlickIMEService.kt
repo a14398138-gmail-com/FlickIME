@@ -1377,6 +1377,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         // typed where the cursor is inside the composition (the user tapped into it)
         val at = caret
         reading.insert(at, text)
+        if (missedMa.isNotEmpty()) setMissedMa(missedMa.map { if (it >= at) it + text.length else it }.toSet())
         cur = if (cur >= 0 && at + text.length < reading.length) at + text.length else -1
         refresh()
     }
@@ -1423,6 +1424,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
                         }
                     } else {
                         reading.deleteCharAt(at - 1)
+                        setMissedMa(emptySet())
                         if (cur >= 0) cur = at - 1
                         if (reading.isEmpty()) cur = -1
                         resetCompound(); refresh()
@@ -1460,7 +1462,10 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
             Action.Dakuten -> if (reading.isNotEmpty()) {
                 if (selected >= 0) { selected = -1 }
                 val at = caret
-                if (at > 0) Layouts.cycleDakuten(reading[at - 1])?.let { reading.setCharAt(at - 1, it); resetCompound(); refresh() }
+                val next = if (at > 0) Layouts.cycleDakuten(reading[at - 1]) else null
+                if (next != null) { reading.setCharAt(at - 1, next); resetCompound(); refresh() }
+                // ゛ did nothing here (み, ん…): likely a ま that hit the key below it — the converter tries it
+                else if (at > 0) { setMissedMa(missedMa + at); refresh() }
             }
             Action.ToNumber -> {
                 if (reading.isNotEmpty()) { if (selected >= 0) commitCandidate(selected) else commitKana() }
@@ -1563,10 +1568,14 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
     }
 
     /** Leaves the kana where it is and forgets the composition. */
+    /** Where ゛ was pressed with no effect in the current reading (see Converter.slipFix). */
+    private var missedMa: Set<Int> = emptySet()
+    private fun setMissedMa(v: Set<Int>) { missedMa = v; Engine.converter?.missedMaAt = v }
+
     private fun dropComposition() {
         currentInputConnection?.finishComposingText()
         seq++
-        reading.setLength(0); candidates = emptyList(); selected = -1
+        reading.setLength(0); candidates = emptyList(); selected = -1; setMissedMa(emptySet())
         shownComposing = ""; cur = -1; composeStart = -1
         resetCompound(); compWords.clear()
         if (::keyboard.isInitialized) keyboard.composing = false
@@ -1582,7 +1591,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
     // ---- composition ----
 
     private fun resetComposition() {
-        reading.setLength(0); candidates = emptyList(); selected = -1; seq++
+        reading.setLength(0); candidates = emptyList(); selected = -1; seq++; setMissedMa(emptySet())
         cur = -1; composeStart = -1
         resetCompound()
         compWords.clear()
@@ -1756,6 +1765,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
 
         badReport?.committed?.append(c.surface)
         reading.delete(0, c.consumed)
+        setMissedMa(emptySet())
         cur = -1; composeStart = -1
         selected = -1
         if (reading.isNotEmpty()) captureContext()

@@ -617,6 +617,54 @@ class Converter(
         return total + (if (cur == -1) 0 else cur)
     }
 
+    // ---- ま ⇄ ゛ slips: on the 12-key pad ま sits right above the ゛゜小 key ----
+
+    /** Positions in the reading where the ゛ key was pressed and did nothing (a ま that hit ゛), from the IME. */
+    @Volatile var missedMaAt: Set<Int> = emptySet()
+    /** How much more natural (lattice + LM cost) the repaired reading must be before it is offered. */
+    // synthetic slips from the author's log (11/23-28): 79.8% repaired into the top two, and a repair shown
+    // in the top three for 0.2% of correctly typed readings; one / ksr unchanged
+    var slipPenalty = 2000
+
+    /**
+     * Readings one ま ⇄ ゛ slip away from [reading]: X + ま where ゛ was meant (ありかまとう → ありがとう),
+     * a ゛ / ゜ / 小 where ま was meant (いぎす → いきます), and a ま dropped where ゛ did nothing.
+     */
+    fun slipReadings(reading: String, missed: Set<Int> = missedMaAt): List<String> {
+        val out = LinkedHashSet<String>()
+        for (i in 0 until reading.length - 1) if (reading[i + 1] == 'ま') {
+            for (f in Kana.lastKanaForms(reading.substring(i, i + 1)).drop(1)) out.add(reading.substring(0, i) + f + reading.substring(i + 2))
+        }
+        for (i in reading.indices) {
+            val b = Kana.baseForm(reading[i]) ?: continue
+            out.add(reading.substring(0, i) + b + "ま" + reading.substring(i + 1))
+        }
+        for (p in missed) if (p in 0..reading.length) out.add(reading.substring(0, p) + "ま" + reading.substring(p))
+        out.remove(reading)
+        return out.take(8)
+    }
+
+    private val slipCache = object : LinkedHashMap<String, Sentence?>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Sentence?>?) = size > 32
+    }
+
+    /** The repaired reading's best conversion when it reads far more naturally than what was typed, else null. */
+    fun slipFix(reading: String): Sentence? {
+        if (reading.length < 3) return null
+        val missed = missedMaAt
+        val key = reading + "\u0000" + missed.joinToString(",")
+        synchronized(this) { checkVersion(); if (slipCache.containsKey(key)) return slipCache[key] }
+        val alts = slipReadings(reading, missed)
+        val res = if (alts.isEmpty() || lm == null) null else synchronized(this) {
+            val orig = ngramSentences(reading).first()
+            alts.mapNotNull { a -> ngramSentences(a).firstOrNull() }
+                .filter { it.surface != orig.surface && it.score + slipPenalty < orig.score }
+                .minByOrNull { it.score }
+        }
+        synchronized(this) { slipCache[key] = res }
+        return res
+    }
+
     /** Best segmentation. Returns list of (readingLen, surface). */
     fun bestPath(reading: String): List<Pair<Int, String>> = sentences(reading).firstOrNull()?.segments ?: emptyList()
 
@@ -678,6 +726,8 @@ class Converter(
         // the bare kana reading has its own candidate further down; as a word it only wastes a bar slot
         val full = words(reading, limit).filter { it != reading }
         add(Candidate(lead.surface, n, Candidate.Kind.SENTENCE, path))
+        // a ま ⇄ ゛ slip, repaired, right behind the best guess (only when it reads far better)
+        if (slipFixes) slipFix(reading)?.let { add(Candidate(it.surface, n, Candidate.Kind.WORD)) }
         // English spelled in kana (いーえるあいふぁいぶ → eli5): right after the best guess when it takes
         // two or more letters; a single letter name (あい → i) only after the words
         val spelled = LetterSpell.spell(reading)?.joinToString("")
@@ -775,6 +825,7 @@ class Converter(
     }
 
     var predictionsFirst = true
+    var slipFixes = true
     // particle / auxiliary endings (聞いた → 聞いたけど): off at the author's request
     var phrasePredictions = false
     // ？ / ！ endings: off — on the author's full log (11/23–28) they cost ksr 0.1 / 0.3 pt (dev / test)
@@ -932,6 +983,9 @@ object Kana {
      * [reading] first, then the forms its last kana can still become with more presses of the ゛ / ゜ / 小 key
      * (し → じ; は → ば, ぱ; つ → っ, づ). Only forward: a kana already changed (じ) is meant as typed.
      */
+    /** The plain kana a ゛ / ゜ / 小 form was made from (じ → し, っ → つ); null for plain kana and others. */
+    fun baseForm(ch: Char): Char? = cycleOf[ch]?.let { c -> if (c[0] == ch) null else c[0] }
+
     fun lastKanaForms(reading: String): List<String> {
         val last = reading.lastOrNull() ?: return listOf(reading)
         val g = cycleOf[last] ?: return listOf(reading)
