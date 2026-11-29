@@ -86,11 +86,19 @@ class KeyboardView(context: Context, private val listener: Listener, private val
     private val landscape get() =
         resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
 
+    /**
+     * Floating: the card's width over the portrait screen width (0 = docked). The keys keep the docked
+     * portrait keyboard's proportions at any size: rows and labels scale with it.
+     */
+    var floatScale = 0f
+        set(v) { field = v; requestLayout(); invalidate() }
+
     /** Rows are lower in landscape so the app keeps most of the screen. */
-    private val rowScale get() = if (landscape) (if (layout.glide) 0.78f else 0.7f) else 1f
+    private val rowScale get() = if (floatScale > 0f) floatScale else if (landscape) (if (layout.glide) 0.78f else 0.7f) else 1f
+    private val labelScale get() = if (floatScale > 0f) floatScale.coerceIn(0.7f, 1.15f) else 1f
 
     /** In landscape the 12-key pads are kept to a thumb-friendly width, centred. */
-    private val contentWidth get() = if (landscape && !layout.glide) minOf(width.toFloat(), 460 * dp) else width.toFloat()
+    private val contentWidth get() = if (landscape && !layout.glide && floatScale == 0f) minOf(width.toFloat(), 460 * dp) else width.toFloat()
     private val contentLeft get() = (width - contentWidth) / 2
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
@@ -134,7 +142,7 @@ class KeyboardView(context: Context, private val listener: Listener, private val
                 layout.glide && label.length == 1 -> 21f
                 label.length <= 2 -> 24f
                 else -> 15f
-            } * dp
+            } * dp * labelScale
             canvas.drawText(label, r.centerX(), r.centerY() + labelPaint.textSize / 3, labelPaint)
             if (k.action == Action.Shift && shift == 2) {
                 val y = r.centerY() + labelPaint.textSize * 0.62f

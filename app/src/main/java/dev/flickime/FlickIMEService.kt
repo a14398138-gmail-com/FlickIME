@@ -701,7 +701,13 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
                 super.onMeasure(wSpec, MeasureSpec.makeMeasureSpec(screenH, MeasureSpec.EXACTLY))
             }
         }
-        val cardW = if (landscape) (screenW * 0.5f).toInt() else (screenW * 0.82f).toInt()
+        // the card keeps the docked portrait keyboard's proportions; its size is a scale of the portrait width
+        val portraitW = minOf(screenW, screenH).toFloat()
+        val maxScale = minOf(screenW / portraitW, 1.0f)
+        fun clampScale(v: Float) = v.coerceIn(0.45f, maxScale)
+        var scale = clampScale(Prefs.floatScale(this).takeIf { it > 0f } ?: if (landscape) 0.6f else 0.82f)
+        keyboard.floatScale = scale
+        val cardW = (portraitW * scale).toInt()
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             elevation = 12 * dp
@@ -724,7 +730,16 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
             contentDescription = "固定に戻す"
             setOnClickListener { setFloating(false) }
-        }, FrameLayout.LayoutParams((44 * dp).toInt(), FrameLayout.LayoutParams.MATCH_PARENT, Gravity.END))
+        }, FrameLayout.LayoutParams((44 * dp).toInt(), FrameLayout.LayoutParams.MATCH_PARENT, Gravity.END).apply { marginEnd = (34 * dp).toInt() })
+        // corner grips: drag to resize (the opposite bottom corner stays put)
+        fun grip(left: Boolean) = TextView(this).apply {
+            text = if (left) "⌜" else "⌝"; gravity = Gravity.CENTER; setTextColor(theme.text)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 22f); includeFontPadding = false
+            contentDescription = "サイズ変更"
+        }
+        val gripL = grip(true); val gripR = grip(false)
+        handle.addView(gripL, FrameLayout.LayoutParams((34 * dp).toInt(), FrameLayout.LayoutParams.MATCH_PARENT, Gravity.START))
+        handle.addView(gripR, FrameLayout.LayoutParams((34 * dp).toInt(), FrameLayout.LayoutParams.MATCH_PARENT, Gravity.END))
         card.addView(handle, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, (22 * dp).toInt()))
         kb.background = null
         card.addView(kb, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
@@ -735,9 +750,47 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
             val maxY = (container.height - card.height).coerceAtLeast(0).toFloat()
             card.translationX = x.coerceIn(0f, maxX); card.translationY = y.coerceIn(0f, maxY)
         }
+        // while resizing: the edge that stays put (left or right x, bottom y)
+        var anchor: Triple<Boolean, Float, Float>? = null
+        var placed = false
         card.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
-            val (px, py) = Prefs.floatPos(this)
-            clampAndPlace(if (px < 0) (container.width - card.width) / 2f else px, if (py < 0) container.height - card.height - 80 * dp else py)
+            val a = anchor
+            if (a != null) {
+                val (keepRight, ax, bottom) = a
+                clampAndPlace(if (keepRight) ax - card.width else ax, bottom - card.height)
+            } else if (!placed) {
+                val (px, py) = Prefs.floatPos(this)
+                clampAndPlace(if (px < 0) (container.width - card.width) / 2f else px, if (py < 0) container.height - card.height - 80 * dp else py)
+                placed = true
+            } else clampAndPlace(card.translationX, card.translationY)
+        }
+        for ((g, keepRight) in listOf(gripL to true, gripR to false)) {
+            var startX = 0f; var startScale = 0f
+            g.setOnTouchListener { _, e ->
+                when (e.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        startX = e.rawX; startScale = scale
+                        anchor = Triple(keepRight, if (keepRight) card.translationX + card.width else card.translationX, card.translationY + card.height)
+                    }
+                    MotionEvent.ACTION_MOVE -> {
+                        val dx = (e.rawX - startX) * (if (keepRight) -1 else 1)
+                        val ns = clampScale(startScale + dx / portraitW)
+                        // never taller than most of the screen
+                        if (ns != scale && (card.height + (ns - scale) * keyboard.height / scale) < container.height * 0.9f) {
+                            scale = ns
+                            keyboard.floatScale = ns
+                            card.layoutParams = card.layoutParams.apply { width = (portraitW * ns).toInt() }
+                            window.window?.decorView?.requestLayout()
+                        }
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        anchor = null
+                        Prefs.setFloatScale(this, scale)
+                        Prefs.setFloatPos(this, card.translationX, card.translationY)
+                    }
+                }
+                true
+            }
         }
         var lastX = 0f; var lastY = 0f
         handle.setOnTouchListener { _, e ->
