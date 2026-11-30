@@ -406,6 +406,8 @@ class KeyboardView(context: Context, private val listener: Listener, private val
                     val nd = if (hypot(dx, dy) < flickThresholdDp * dp) 0
                     else if (abs(dx) > abs(dy)) (if (dx < 0) 1 else 3) else (if (dy < 0) 2 else 4)
                     if (nd != dir) dir = nd
+                    // a flick under way is not a long-press (the digits have both)
+                    if (nd != 0 && lpOptions.isEmpty()) repeat.removeCallbacks(longPress)
                     if (pressed?.flicks?.size ?: 0 > 1) redraw()
                 }
             }

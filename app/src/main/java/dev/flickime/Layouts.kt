@@ -54,7 +54,14 @@ object Layouts {
 
     private fun k12(row: Int, col: Int, label: String, action: Action = Action.Input, flicks: List<String?> = listOf(label),
                     rowSpan: Int = 1, accent: Boolean = col == 0 || col == 4, primary: Boolean = false) =
-        KeyDef(cx(col), cw(col), row, label, action, flicks, null, rowSpan, accent, primary)
+        KeyDef(cx(col), cw(col), row, label, action, flicks, null, rowSpan, accent, primary, longPress = ROMAN[label])
+
+    /** Long-press on a digit: Roman numerals (0 = ten, eleven, twelve), upper then lower case. */
+    private val ROMAN: Map<String, List<String>> = mapOf(
+        "1" to listOf("Ⅰ", "ⅰ"), "2" to listOf("Ⅱ", "ⅱ"), "3" to listOf("Ⅲ", "ⅲ"), "4" to listOf("Ⅳ", "ⅳ"), "5" to listOf("Ⅴ", "ⅴ"),
+        "6" to listOf("Ⅵ", "ⅵ"), "7" to listOf("Ⅶ", "ⅶ"), "8" to listOf("Ⅷ", "ⅷ"), "9" to listOf("Ⅸ", "ⅸ"),
+        "0" to listOf("Ⅹ", "ⅹ", "Ⅺ", "Ⅻ"),
+    )
 
     private fun flick(row: Int, col: Int, s: String) = k12(row, col, s.substring(0, 1), flicks = s.map { it.toString() })
 
@@ -97,9 +104,9 @@ object Layouts {
         'z' to listOf("*"), 'x' to listOf("\""), 'c' to listOf("'", "ç"), 'v' to listOf(":"), 'b' to listOf(";"),
         'n' to listOf("!", "ñ"), 'm' to listOf("?"),
         // number row: superscript, subscript
-        '1' to listOf("¹", "₁"), '2' to listOf("²", "₂"), '3' to listOf("³", "₃"), '4' to listOf("⁴", "₄"),
-        '5' to listOf("⁵", "₅"), '6' to listOf("⁶", "₆"), '7' to listOf("⁷", "₇"), '8' to listOf("⁸", "₈"),
-        '9' to listOf("⁹", "₉"), '0' to listOf("⁰", "₀"),
+        '1' to listOf("¹", "₁", "Ⅰ", "ⅰ"), '2' to listOf("²", "₂", "Ⅱ", "ⅱ"), '3' to listOf("³", "₃", "Ⅲ", "ⅲ"), '4' to listOf("⁴", "₄", "Ⅳ", "ⅳ"),
+        '5' to listOf("⁵", "₅", "Ⅴ", "ⅴ"), '6' to listOf("⁶", "₆", "Ⅵ", "ⅵ"), '7' to listOf("⁷", "₇", "Ⅶ", "ⅶ"), '8' to listOf("⁸", "₈", "Ⅷ", "ⅷ"),
+        '9' to listOf("⁹", "₉", "Ⅸ", "ⅸ"), '0' to listOf("⁰", "₀", "Ⅹ", "ⅹ", "Ⅺ", "Ⅻ"),
         // symbol keys: the more-keys of Gboard's / LatinIME's symbol pages (rowkeys_symbols*.xml)
         '=' to listOf("≠", "≈", "∞"), '-' to listOf("_", "–", "—", "·"), '\'' to listOf("‘", "’", "‹", "›"),
         // period (LatinIME morekeys_punctuation)
