@@ -481,9 +481,15 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
     private var emojiOpen = false
     private val emojiCategories by lazy {
         assets.open("emoji_panel.tsv").bufferedReader().readLines().filter { it.isNotBlank() }.map { line ->
-            val p = line.split('\t'); p[0] to p.drop(1)
+            val p = line.split('\t'); p[0] to p.drop(1).filter { drawable(it) }
         }
     }
+
+    // emoji newer than this phone's font come out as a box: leave them out (panel and candidates)
+    private val glyphPaint = android.graphics.Paint()
+    private val glyphOk = HashMap<String, Boolean>()
+    @Synchronized private fun drawable(s: String): Boolean = glyphOk.getOrPut(s) { runCatching { glyphPaint.hasGlyph(s) }.getOrDefault(true) }
+    private fun isEmojiLike(s: String) = s.isNotEmpty() && s.codePointAt(0).let { it >= 0x2190 && Character.getType(it) == Character.OTHER_SYMBOL.toInt() }
 
     private val landscape get() =
         resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
@@ -1705,7 +1711,8 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
                     if (my != seq) return@execute
                 }
                 if (sl == 0 && conv.zenzRanked(r, ctx)) engine = "zenz"
-                if (sl in 1..r.length) conv.segmentCandidates(r, sl, context = ctx) else conv.candidates(r, ctx)
+                (if (sl in 1..r.length) conv.segmentCandidates(r, sl, context = ctx) else conv.candidates(r, ctx))
+                    .filter { it.kind != Candidate.Kind.SYMBOL || !isEmojiLike(it.surface) || drawable(it.surface) }
             }.getOrElse {
                 engine = "fallback"
                 listOf(Candidate(r, r.length, Candidate.Kind.KANA), Candidate(Kana.toKatakana(r), r.length, Candidate.Kind.KANA))
