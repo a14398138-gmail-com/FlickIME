@@ -628,7 +628,11 @@ class Converter(
         }
         // nothing converts the reading (ありが, よろし): a word still being typed, so its two best completions
         // come right after it; otherwise the reading is fully spelled and exact conversions come first
-        if (top.surface == reading || top.surface == Kana.toKatakana(reading)) preds.take(2).forEach { add(it) }
+        // (dictionary words the language model never saw are left for later: they are rarely what is being typed)
+        if (top.surface == reading || top.surface == Kana.toKatakana(reading)) preds.filter { p ->
+            lm == null || lm.knows(p.surface + '\u0001' + p.fullReading) || history.count(p.fullReading!!, p.surface) > 0 ||
+                userDict.lookup(p.fullReading).any { w -> w.surface == p.surface }
+        }.take(2).forEach { add(it) }
         // the kana itself (Enter commits it anyway) after those
         if (lead !== top) add(Candidate(top.surface, n, Candidate.Kind.SENTENCE, top.segments))
         // typed on past one word (three or more words in the best split): its first word is what a
@@ -774,16 +778,24 @@ class Converter(
     private fun dictPredictions(reading: String): List<Triple<String, String, Int>> {
         val one = reading.length == 1
         if (one) synchronized(firstCharPredictions) { firstCharPredictions[reading]?.let { return it } }
-        // short completions first: each extra character costs a bit
-        val res = dict.completions(reading, maxExtra = if (one) 4 else 6, limit = 24, pos = { predictIds == null || it in predictIds },
-            scan = if (one) Int.MAX_VALUE else 4000)
-            // rare additions (web names, cost >= 6000) only if the language model has seen them;
-            // the user's own rare words come from their history instead
-            .map { (r, sf, cost) -> Triple(r, sf, if (lm == null || lm.knows(sf + '\u0001' + r)) cost else cost + 1500) }
-            .filter { it.third < (if (one) 6000 else 7500) }
-            .filter { (r, s, _) -> !s.all { it in 'ぁ'..'ゖ' } || r.length - reading.length >= (if (reading.length >= 3) 1 else 2) }
-            .sortedBy { (r, _, cost) -> cost + 350 * (r.length - reading.length) }
-            .take(8)
+        val kanaOk = { r: String, s: String -> !s.all { it in 'ぁ'..'ゖ' } || r.length - reading.length >= (if (reading.length >= 3) 1 else 2) }
+        val all = dict.completions(reading, maxExtra = if (one) 4 else 6, limit = if (lm == null) 24 else Int.MAX_VALUE,
+            pos = { predictIds == null || it in predictIds }, scan = if (one) Int.MAX_VALUE else 4000)
+        val res = if (lm != null) {
+            // ranked by how often the language model's corpus uses the word (its unigram cost), which already
+            // favours short words; a word the model never saw ranks by its dictionary cost plus a margin.
+            // Dictionary costs put names and rare compounds first: on the author's log (12/04) ksr 1.8 -> 2.8 dev
+            all.map { (r, sf, cost) -> Triple(r, sf, lm.unigram(sf + '\u0001' + r) ?: (cost + 2000)) }
+                .filter { (r, s, _) -> kanaOk(r, s) }
+                .sortedBy { it.third }
+                .take(8)
+        } else {
+            // short completions first: each extra character costs a bit
+            all.filter { it.third < (if (one) 6000 else 7500) }
+                .filter { (r, s, _) -> kanaOk(r, s) }
+                .sortedBy { (r, _, cost) -> cost + 350 * (r.length - reading.length) }
+                .take(8)
+        }
         if (one) synchronized(firstCharPredictions) { firstCharPredictions[reading] = res }
         return res
     }
