@@ -219,6 +219,14 @@ class ConverterTest {
         conv.missedMaAt = emptySet()
     }
 
+    @Test fun kanaPiecesThatAreNoWordAreNotLearned() {
+        // a kana stretch over several words (a piece of an aligned sentence) teaches nothing
+        assertTrue(!conv.worthLearning("をいい", "をいい"))
+        // a real word kept in kana, and any conversion, are learned
+        assertTrue(conv.worthLearning("わけ", "わけ"))
+        assertTrue(conv.worthLearning("き", "気"))
+    }
+
     @Test fun repairsForgottenMarks() {
         conv.history.clear()
         // one ゛ / ゜ / 小 forgotten anywhere: しやしん → しゃしん, ちよっと → ちょっと, はんごう → ばんごう

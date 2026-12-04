@@ -519,6 +519,14 @@ class Converter(
     /** Best segmentation. Returns list of (readingLen, surface). */
     fun bestPath(reading: String): List<Pair<Int, String>> = sentences(reading).firstOrNull()?.segments ?: emptyList()
 
+    /**
+     * Is a word of an accepted sentence worth learning? Not a piece left in kana that is no word at all: zenz's
+     * sentences are split into words by [align], and a kana stretch running over several words comes out as one
+     * piece (about 1.5% of the words learned from sentences in the author's log).
+     */
+    fun worthLearning(reading: String, surface: String): Boolean =
+        surface != reading || dict.range(reading, 0, reading.length) != null || userDict.lookup(reading).isNotEmpty()
+
     /** Dictionary-only Viterbi (no language model); for comparisons. */
     fun viterbiPath(reading: String): List<Pair<Int, String>> =
         if (reading.isEmpty()) emptyList() else synchronized(this) { toSegments(viterbi(build(reading))) }
