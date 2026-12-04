@@ -621,6 +621,7 @@ class Converter(
         kanjiOf(reading).forEach { add(Candidate(it, n, Candidate.Kind.WORD)) }
         if (spelled != null && spelled.length == 1) { add(Candidate(spelled, n, Candidate.Kind.ENGLISH)); add(Candidate(spelled.uppercase(), n, Candidate.Kind.ENGLISH)) }
         addDictPredictions()
+        if (tailPos == 1) tailCandidates(reading, context).forEach { add(it) }
 
         // first segment of the best path, then other prefixes (longest first)
         val firstLen = path.firstOrNull()?.first ?: n
@@ -630,6 +631,7 @@ class Converter(
         }
         add(Candidate(reading, n, Candidate.Kind.KANA))
         add(Candidate(Kana.toKatakana(reading), n, Candidate.Kind.KANA))
+        if (tailPos == 2) tailCandidates(reading, context).forEach { add(it) }
         if (firstLen < n) path.firstOrNull()?.let { add(Candidate(it.second, firstLen, Candidate.Kind.WORD)) }
         for ((idx, l) in prefixLens.withIndex()) {
             val r = reading.substring(0, l)
@@ -672,7 +674,42 @@ class Converter(
             }
         }
         dictPredictions(reading).forEach { (r, s, _) -> add(r, s) }
+        if (tailPredictions && tailPos == 0 && out.size < limit) tailPredictions(reading, context).forEach { (r, s) -> add(r, s) }
         return out.values.toList()
+    }
+
+    /** Complete the word still being typed at the end of a longer reading (きょうはさぶえ → 今日はサブエージェント). */
+    var tailPredictions = (System.getenv("EVAL_TAIL") ?: "1") == "1"
+    var tailMin = System.getenv("EVAL_TAIL_MIN")?.toInt() ?: 2
+    var tailMax = System.getenv("EVAL_TAIL_MAX")?.toInt() ?: 6
+    var tailTake = System.getenv("EVAL_TAIL_TAKE")?.toInt() ?: 2
+    var tailOwnOnly = System.getenv("EVAL_TAIL_OWN") == "1"
+    /** 0: with the other predictions; 1: after the exact words; 2: after the kana. */
+    var tailPos = System.getenv("EVAL_TAIL_POS")?.toInt() ?: 1
+
+    fun tailCandidates(reading: String, context: String): List<Candidate> =
+        if (!tailPredictions) emptyList()
+        else tailPredictions(reading, context).filter { (r, s) -> !history.isBlocked(r, s) }
+            .map { (r, s) -> Candidate(s, reading.length, Candidate.Kind.PREDICTION, fullReading = r) }
+
+    private fun tailPredictions(reading: String, context: String): List<Pair<String, String>> {
+        val n = reading.length
+        if (n < tailMin + 2) return emptyList()
+        val best = sentences(reading, context).firstOrNull() ?: return emptyList()
+        // split points: where the best conversion starts a word, leaving tailMin..tailMax chars still being typed
+        val starts = ArrayList<Int>(); var off = 0
+        for ((len, _) in best.segments) { starts.add(off); off += len }
+        val res = ArrayList<Triple<String, String, Int>>()
+        for (s in starts.filter { it >= 2 && n - it in tailMin..tailMax }.sortedDescending().take(2)) {
+            val head = reading.substring(0, s); val tail = reading.substring(s)
+            val headConv = sentences(head, context).firstOrNull()?.surface ?: continue
+            val alts = Kana.lastKanaForms(tail)
+            // own words first (by how much they are used), then dictionary words
+            alts.flatMap { history.completions(it, 4) }.sortedByDescending { it.third }.take(2)
+                .forEach { (r, sf, _) -> res.add(Triple(head + r, headConv + sf, 0)) }
+            if (!tailOwnOnly) dictPredictions(tail).take(2).forEach { (r, sf, cost) -> res.add(Triple(head + r, headConv + sf, cost)) }
+        }
+        return res.sortedBy { it.third }.distinctBy { it.second }.take(tailTake).map { it.first to it.second }
     }
 
     var predictionsFirst = true

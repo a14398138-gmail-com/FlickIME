@@ -130,6 +130,15 @@ class ConverterTest {
         assertEquals(6, again.count("かんじ", "漢字"))
     }
 
+    @Test fun completesTheWordStillBeingTypedAtTheEnd() {
+        // own word learned twice: typed at the end of a longer reading, it is completed after the converted head
+        repeat(2) { conv.history.learn("さぶえーじぇんと", "サブエージェント") }
+        val c = conv.candidates("きょうはさぶえ")
+        println("TAIL " + c.take(12).map { it.surface })
+        assertTrue(c.any { it.kind == Candidate.Kind.PREDICTION && it.surface.endsWith("サブエージェント") && it.fullReading == "きょうはさぶえーじぇんと" })
+        conv.history.clear()
+    }
+
     @Test fun predictions() {
         for (r in listOf("ありが", "よろし", "けんきゅ", "しゅうしろ", "あ")) println("PRED $r -> ${conv.predictions(r).map { "${it.surface}(${it.fullReading})" }}")
         assertTrue(conv.predictions("ありが").any { it.fullReading!!.startsWith("ありがと") })

@@ -84,6 +84,9 @@ object PredEval {
             return cost
         }
 
+        // a commit whose text was committed before (a retyped line) is mostly saved by the user's own history;
+        // new text is reported apart so a change in how much the author repeats does not read as a regression
+        val seenSurfaces = HashSet<String>(); var newCost = 0; var newBase = 0; var newTargets = 0
         var targets = 0; var keys = 0; var saved = 0; var hit = 0; var first1 = 0; var conv1 = 0
         val detail = StringBuilder()
         val t0 = System.nanoTime()
@@ -111,10 +114,12 @@ object PredEval {
                 if (firstAt > 0) { hit++; saved += n - firstAt; if (firstAt == 1) first1++ }
                 val sim = simulate(reading, surface, ctx)
                 simCost += sim; simBase += n + 1
+                if (surface !in seenSurfaces) { newCost += sim; newBase += n + 1; newTargets++ }
                 val top = conv.candidates(reading, ctx).firstOrNull()?.surface
                 if (top == surface) conv1++
                 detail.append("$id\t$reading\t$surface\tfirst=$firstAt/$n\tsim=$sim/${n + 1}\tconv=${top == surface}\t$top\n")
             }
+            seenSurfaces.add(surface)
             // learn it the way the IME does (FlickIMEService.learnFrom): a whole sentence teaches each of
             // its words lightly (weight 1) and itself (weight 2) when short; anything else counts as a pick
             val segs = conv.sentences(reading, ctx).firstOrNull { it.surface == surface }?.segments
@@ -126,7 +131,7 @@ object PredEval {
         }
         out?.writeText(detail.toString())
         fun pct(a: Int, b: Int) = "%.1f%%".format(100.0 * a / maxOf(b, 1))
-        return ("PREDEVAL split=$split targets=$targets ksr=${"%.1f%%".format(100.0 * (simBase - simCost) / simBase)} saved=${pct(saved, keys)} hit=${pct(hit, targets)} first1=${pct(first1, targets)} " +
+        return ("PREDEVAL split=$split targets=$targets ksr=${"%.1f%%".format(100.0 * (simBase - simCost) / simBase)} ksr_new=${"%.1f%%".format(100.0 * (newBase - newCost) / maxOf(newBase, 1))} new=${pct(newTargets, targets)} saved=${pct(saved, keys)} hit=${pct(hit, targets)} first1=${pct(first1, targets)} " +
             "conv1=${pct(conv1, targets)} time=${(System.nanoTime() - t0) / 1_000_000}ms")
 
     }
