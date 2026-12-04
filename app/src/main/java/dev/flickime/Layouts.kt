@@ -79,10 +79,10 @@ object Layouts {
         k12(0, 2, "2", flicks = listOf("2", "¥", "$", "€")), k12(0, 3, "3", flicks = listOf("3", "%", "°", "#")), k12(0, 4, "⌫", Action.Backspace),
         k12(1, 0, "▶", Action.Right), k12(1, 1, "4", flicks = listOf("4", "○", "*", "・")),
         k12(1, 2, "5", flicks = listOf("5", "+", "×", "÷")), k12(1, 3, "6", flicks = listOf("6", "<", "=", ">")), k12(1, 4, "␣", Action.Space),
-        k12(2, 0, "あ", Action.Mode), k12(2, 1, "7", flicks = listOf("7", "「", "」", ":")),
+        k12(2, 0, "😊", Action.Emoji), k12(2, 1, "7", flicks = listOf("7", "「", "」", ":")),
         k12(2, 2, "8", flicks = listOf("8", "〒", "々", "〆")), k12(2, 3, "9", flicks = listOf("9", "^", "|", "\\")),
         k12(2, 4, "⏎", Action.Enter, rowSpan = 2, primary = true),
-        k12(3, 0, "😊", Action.Emoji), k12(3, 1, "🌐", Action.ToAlpha, accent = true),
+        k12(3, 0, "あ", Action.Mode), k12(3, 1, "🌐", Action.ToAlpha, accent = true),
         // the parentheses moved here from the key 🌐 took: flick right / down
         k12(3, 2, "0", flicks = listOf("0", "~", "…", "(", ")")), k12(3, 3, ".", flicks = listOf(".", ",", "-", "/")),
     ), rows = 4, rowHeightDp = 58f)
