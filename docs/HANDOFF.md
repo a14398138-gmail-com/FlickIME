@@ -6,7 +6,7 @@
 - FlickIME は作者 1 人（POCO F7）だけが使う、Android 用の日本語フリック IME。
 - 依頼ごとに次の流れで進めている:
   1. 変更する
-  2. `app/build.gradle.kts` の versionCode / versionName を 1 つ上げる（いまは 1.05）
+  2. `app/build.gradle.kts` の versionCode / versionName を 1 つ上げる（いまは 1.06）
   3. `./gradlew -q testDebugUnitTest assembleDebug` でテストとビルドを通す
   4. コミットして main に push する
   5. APK を作者に渡す
@@ -32,8 +32,10 @@
    - ログに `retype` 行（committed / reading / retyped）を書く。`correction` 行には `run`（その ⌫ の連続で消えた語数）を足した。`build_predict_eval.py` は retype された確定も評価から外す。
    - `UserHistory.revert` は差分で戻すようにした（前の確定を後から戻しても、後の確定の学習が残る）。
    - one / ksr では測れない（評価は削除を再生しない）。1.05 の基準値（zenz なし、dev）: log one=89.2%、ajimee one=67.5%、口語 one=92.0%、ksr=1.9%。
-2. **濁点・半濁点・小の付け忘れを、どの位置でも直す候補として出す。** 0.99 の ま⇄゛ の直し（`Converter.slipFix`）を広げる。
-   - 例: ひきたせたら → 引き出せたら、いかりて → 怒りで、ぼでいー → ボディー
+2. ~~濁点・半濁点・小の付け忘れを、どの位置でも直す~~ → 1.06 で済み（`Converter.forgotMarkFix`）。
+   - ラティスに「1 文字だけ ゛゜小 を足した読みの辞書語」を足し（`build(forgotMarks = true)`）、直しがちょうど 1 か所の文のうち最良のものを、元の文より `slipPenalty` 以上自然なときだけ 2 番目に出す。2 か所以上を許すと、こじつけの直し（研究科博士 → 研究が爆死）が出た。
+   - 物差しを足した: `tools/predeval/slip.sh eval dev`。ログの変換から ゛゜小 を 1 つ消した読みで、正解が上位 2 個に入る割合（top2）と、正しく打った読みに直しが出る割合（noise）。`FORGOT_PENALTY` / `SLIP_PENALTY` で振れる。
+   - top2 0.5% → 45.3%（正しく打ったときの上限は 82.2%）、noise 0.5%。直しのペナルティは 0 が最良（0 / 250 / 500 / 1000 / 2000 を比較）。log / AJIMEE / 口語の one は 1.05 と同じ、ksr 1.9 → 1.8%（1 件）。
 3. **文の先頭の語の候補（最良の分割の 1 番目の語とその別候補）を、2〜3 番目に出す。**
    - 今は 脅威 が 21 番目、勢 が 16 番目、ワス が 7 番目に埋もれていた。
 4. **「ひらがなを 1 番目から外す」処理（0.86）を絞る。**

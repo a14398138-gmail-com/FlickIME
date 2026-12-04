@@ -229,10 +229,14 @@ class Converter(
     var lmWeight = DEFAULT_LM_WEIGHT
         set(v) { field = v; synchronized(this) { cache.clear(); zenzCache.clear() } }
 
-    /** [entry] >= 0 points into the system dictionary; otherwise [text] holds the surface. */
+    /**
+     * [entry] >= 0 points into the system dictionary; otherwise [text] holds the surface.
+     * [fixedReading]: the word's reading with a ゛ / ゜ / 小 the user forgot put back (only in [build] with
+     * forgotMarks); the typed one otherwise.
+     */
     private class Node(
         val start: Int, val end: Int, val entry: Int, val text: String?,
-        val lid: Int, val rid: Int, val cost: Int,
+        val lid: Int, val rid: Int, val cost: Int, val fixedReading: String? = null,
     ) {
         var total = Int.MAX_VALUE
         var prev: Node? = null
@@ -245,7 +249,7 @@ class Converter(
     /** The language model knows words by surface + reading (行っ/いっ ≠ 行っ/おこなっ). */
     private fun hashOf(n: Node, reading: String): Long {
         if (!n.hashed) {
-            n.hashCache = LanguageModel.hash(surfaceOf(n) + '\u0001' + reading.substring(n.start, n.end))
+            n.hashCache = LanguageModel.hash(surfaceOf(n) + '\u0001' + (n.fixedReading ?: reading.substring(n.start, n.end)))
             n.hashed = true
         }
         return n.hashCache
@@ -286,13 +290,18 @@ class Converter(
         else -> null
     }
 
-    private fun build(reading: String): Lattice {
+    /**
+     * [forgotMarks]: also system dictionary words whose reading has one ゛ / ゜ / 小 more than what was typed
+     * (ひきだせ for ひきたせ), at [forgotPenalty] each, for [slipFix].
+     */
+    private fun build(reading: String, forgotMarks: Boolean = false): Lattice {
         val n = reading.length
         val ends = Array(n + 1) { ArrayList<Node>() }
         val bos = Node(0, 0, -1, "", 0, 0, 0).also { it.total = 0; it.surfaceCache = "" }
         ends[0].add(bos)
         val userEmpty = userDict.isEmpty()
         val historyEmpty = history.isEmpty()
+        val marked = if (forgotMarks) StringBuilder(reading) else null
         for (i in 0 until n) {
             val prevs = ends[i]
             if (prevs.isEmpty()) continue
@@ -320,6 +329,18 @@ class Converter(
             }
             val maxLen = minOf(dict.maxReadingLen, n - i)
             for (len in 1..maxLen) {
+                // one kana of the word with the ゛ / ゜ / 小 the user forgot (one per word; each costs extra)
+                if (marked != null) for (j in i until i + len) {
+                    val forms = Kana.markedForms(reading[j]) ?: continue
+                    for (f in forms) {
+                        marked.setCharAt(j, f)
+                        dict.range(marked, i, len)?.let { vr ->
+                            val fr = marked.substring(i, i + len)
+                            for (e in vr) place(Node(i, i + len, e, null, dict.lid(e), dict.rid(e), dict.cost(e) + forgotPenalty, fr))
+                        }
+                    }
+                    marked.setCharAt(j, reading[j])
+                }
                 val range = dict.range(reading, i, len)
                 val needR = !userEmpty || len == 1 || (range != null && !historyEmpty)
                 val r = if (needR) reading.substring(i, i + len) else null
@@ -663,14 +684,31 @@ class Converter(
         val key = reading + "\u0000" + missed.joinToString(",")
         synchronized(this) { checkVersion(); if (slipCache.containsKey(key)) return slipCache[key] }
         val alts = slipReadings(reading, missed)
-        val res = if (alts.isEmpty() || lm == null) null else synchronized(this) {
+        val res = if (lm == null) null else synchronized(this) {
             val orig = ngramSentences(reading).first()
-            alts.mapNotNull { a -> ngramSentences(a).firstOrNull() }
+            (alts.mapNotNull { a -> ngramSentences(a).firstOrNull() } + listOfNotNull(if (forgotMarkFixes) forgotMarkFix(reading) else null))
                 .filter { it.surface != orig.surface && it.score + slipPenalty < orig.score }
                 .minByOrNull { it.score }
         }
         synchronized(this) { slipCache[key] = res }
         return res
+    }
+
+    /** Repairs ゛ / ゜ / 小 the user forgot anywhere in the reading (ひきたせたら → 引き出せたら, いかりて → 怒りで). */
+    var forgotMarkFixes = true
+    /** What each word with a mark put back costs on top of its dictionary cost. */
+    var forgotPenalty = 0
+
+    /**
+     * The best conversion that puts back one forgotten ゛ / ゜ / 小, or null. One only: with two the lattice finds
+     * far-fetched readings (はくし → ばくし and か → が together: 研究科博士 → 研究が爆死).
+     */
+    private fun forgotMarkFix(reading: String): Sentence? {
+        val lat = build(reading, forgotMarks = true)
+        return nBest(lat, nbestSearch)
+            .filter { (nodes, _) -> nodes.count { it.fixedReading != null } == 1 }
+            .map { (nodes, cost) -> Sentence(toSegments(nodes), cost + lmScore(nodes, reading)) }
+            .minByOrNull { it.score }
     }
 
     /** Best segmentation. Returns list of (readingLen, surface). */
@@ -993,6 +1031,9 @@ object Kana {
      */
     /** The plain kana a ゛ / ゜ / 小 form was made from (じ → し, っ → つ); null for plain kana and others. */
     fun baseForm(ch: Char): Char? = cycleOf[ch]?.let { c -> if (c[0] == ch) null else c[0] }
+
+    /** The ゛ / ゜ / 小 forms of a plain kana (し → じ; は → ば, ぱ; つ → っ, づ); null for others and for marked kana. */
+    fun markedForms(ch: Char): String? = cycleOf[ch]?.let { c -> if (c[0] == ch) c.substring(1) else null }
 
     fun lastKanaForms(reading: String): List<String> {
         val last = reading.lastOrNull() ?: return listOf(reading)

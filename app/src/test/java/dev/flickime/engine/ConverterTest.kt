@@ -218,4 +218,16 @@ class ConverterTest {
         assertTrue(conv.candidates("すみせん").let { _ -> conv.missedMaAt = setOf(2); conv.candidates("すみせん") }.take(2).any { it.surface.contains("ません") })
         conv.missedMaAt = emptySet()
     }
+
+    @Test fun repairsForgottenMarks() {
+        conv.history.clear()
+        // one ゛ / ゜ / 小 forgotten anywhere: しやしん → しゃしん, ちよっと → ちょっと, はんごう → ばんごう
+        for ((typed, want) in listOf("しやしんをとる" to "写真", "ちよっとまって" to "ちょっと待って", "でんわはんごう" to "電話番号")) {
+            val top = conv.candidates(typed).take(2).map { it.surface }
+            println("FORGOT $typed -> $top")
+            assertTrue("$typed -> $top", top.any { want in it })
+        }
+        // correctly typed text gets no repair
+        assertTrue(conv.slipFix("きょうはいいてんきですね") == null)
+    }
 }
