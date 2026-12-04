@@ -62,8 +62,11 @@ class Converter(
 
     private class Lattice(val n: Int, val ends: Array<ArrayList<Node>>, val bos: Node)
 
-    /** A whole-reading conversion: its words and its score (lower is better). */
-    class Sentence(val segments: List<Pair<Int, String>>, val score: Int) {
+    /**
+     * A whole-reading conversion: its words and its score (lower is better); [zenz]: the score zenz ranked it by
+     * (n-gram and zenz together, lower is better), NaN when zenz has not ranked it.
+     */
+    class Sentence(val segments: List<Pair<Int, String>>, val score: Int, val zenz: Float = Float.NaN) {
         val surface: String get() = segments.joinToString("") { it.second }
     }
 
@@ -328,12 +331,13 @@ class Converter(
         }
         val all = scored + extra
         val nll = z.score(reading, context, all.map { it.surface }) ?: return false
-        val ranked = all.indices.sortedBy { all[it].score * zenzWeight / 1000f + nll[it] }.map { all[it] }
+        val total = FloatArray(all.size) { all[it].score * zenzWeight / 1000f + nll[it] }
+        val ranked = all.indices.sortedBy { total[it] }.map { Sentence(all[it].segments, all[it].score, total[it]) }
         synchronized(this) {
             if (version != cacheVersion) return false
             zenzCache[zkey(reading, context)] = ranked
         }
-        return ranked.first() !== base.first()
+        return ranked.first().surface != base.first().surface
     }
 
     /**
@@ -729,10 +733,27 @@ class Converter(
         // typed on past one word (three or more words in the best split): its first word is what a
         // partial commit takes; keep it within reach, right behind the best sentence
         fun addFirstWords() {
-            if (path.size < 3) return
+            if (path.size < firstWordMinWords) return
             val (l, w) = path.first()
             if (l >= n) return
             add(Candidate(w, l, Candidate.Kind.WORD))
+            // then the first word the next best sentences start with instead (another spelling or another split),
+            // when it spans two kana or more (a one-kana difference is mostly a particle turned into a kanji)
+            var k = 0
+            for (r in ranked.take(5)) {
+                if (k >= altFirstWords) break
+                if (r === lead || r.segments.size < 2) continue
+                val (l2, w2) = r.segments.first()
+                if (l2 < 2 || l2 >= n || (l2 == l && w2 == w) || w2 == reading.substring(0, l2) || out.containsKey(w2 to l2)) continue
+                add(Candidate(w2, l2, Candidate.Kind.WORD)); k++
+            }
+        }
+        // ... unless the runner-up sentence is nearly as likely as the best one: then it is a likelier pick than
+        // a partial commit and keeps the place right behind the best sentence
+        if (path.size >= firstWordMinWords) {
+            val kata = Kana.toKatakana(reading)
+            val second = ranked.firstOrNull { it !== lead && it.surface != reading && it.surface != kata && !(altSkip && trivialVariant(path, it.segments)) }
+            if (second != null && closeRunnerUp(lead, second)) add(Candidate(second.surface, n, Candidate.Kind.SENTENCE, second.segments))
         }
         addFirstWords()
         // split into several words although the reading as a whole is no word, and a word starts with all of it:
@@ -899,6 +920,21 @@ class Converter(
         }
         return res.sortedBy { it.second }.distinctBy { it.first.surface }.take(tailTake).map { it.first }
     }
+
+    /** The first word of the best split is offered on its own (for a partial commit) from this many words on. */
+    var firstWordMinWords = 3
+    /** How many first words of the next best sentences follow it (when they start with another word). */
+    var altFirstWords = 1
+    /**
+     * A runner-up sentence this close to the best one comes before the first words: zenz's score (nats), or the
+     * n-gram score when zenz has not ranked the reading.
+     */
+    var runnerUpGapZenz = 2.0f
+    var runnerUpGapNgram = 800
+
+    private fun closeRunnerUp(best: Sentence, second: Sentence): Boolean =
+        if (!best.zenz.isNaN() && !second.zenz.isNaN()) second.zenz - best.zenz < runnerUpGapZenz
+        else second.score - best.score < runnerUpGapNgram
 
     var predictionsFirst = true
     var altSkip = true
