@@ -68,8 +68,8 @@ object Layouts {
     val kana = KeyLayout(listOf(
         k12(0, 0, "⚙", Action.Settings), flick(0, 1, "あいうえお"), flick(0, 2, "かきくけこ"), flick(0, 3, "さしすせそ"), k12(0, 4, "⌫", Action.Backspace),
         k12(1, 0, "◀", Action.Left), flick(1, 1, "たちつてと"), flick(1, 2, "なにぬねの"), flick(1, 3, "はひふへほ"), k12(1, 4, "▶", Action.Right),
-        k12(2, 0, "123", Action.ToNumber), flick(2, 1, "まみむめも"), flick(2, 2, "や「ゆ」よ"), flick(2, 3, "らりるれろ"), k12(2, 4, "␣", Action.Space),
-        k12(3, 0, "😊", Action.Emoji), k12(3, 1, "🌐", Action.Globe, accent = true), flick(3, 2, "わをんー"),
+        k12(2, 0, "😊", Action.Emoji), flick(2, 1, "まみむめも"), flick(2, 2, "や「ゆ」よ"), flick(2, 3, "らりるれろ"), k12(2, 4, "␣", Action.Space),
+        k12(3, 0, "123", Action.ToNumber), k12(3, 1, "🌐", Action.Globe, accent = true), flick(3, 2, "わをんー"),
         k12(3, 3, "、。?!", flicks = listOf("、", "。", "？", "！", "…")), k12(3, 4, "⏎", Action.Enter, primary = true),
     ), rows = 4, rowHeightDp = 58f)
 
