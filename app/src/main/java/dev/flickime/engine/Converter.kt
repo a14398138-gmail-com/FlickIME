@@ -645,8 +645,16 @@ class Converter(
         addFirstWords()
         // split into several words although the reading as a whole is no word, and a word starts with all of it:
         // most likely a long word still being typed (けいたいでん on the way to 携帯電話), so its completions
-        // come before the other ways to split it
-        if (predictionsFirst && path.size >= 2 && full.isEmpty()) preds.filter(::plausible).forEach { add(it) }
+        // come before the other ways to split it. When the reading is a word too, only the best completion, and
+        // only if the language model finds it more common than any of the reading's first three words (the split
+        // already says that word is unlikely); the other splits keep the rest of the bar
+        if (predictionsFirst && path.size >= 2) {
+            if (full.isEmpty()) preds.filter(::plausible).forEach { add(it) }
+            else if (lm != null) {
+                val exact = full.take(3).minOf { lm.unigram(it + '\u0001' + reading) ?: Int.MAX_VALUE }
+                preds.filter { p -> (lm.unigram(p.surface + '\u0001' + p.fullReading) ?: Int.MAX_VALUE) < exact }.take(1).forEach { add(it) }
+            }
+        }
         addAltSentences()
 
         val own = preds.filter { history.count(it.fullReading!!, it.surface) > 0 || userDict.lookup(it.fullReading).any { w -> w.surface == it.surface } }
