@@ -710,6 +710,9 @@ class Converter(
         val alts = Kana.lastKanaForms(reading)
         alts.flatMap { history.completions(it, limit) }.sortedByDescending { it.third }.forEach { (r, s, _) -> add(r, s) }
         alts.flatMap { userDict.completions(it).take(limit) }.forEach { (r, s) -> add(r, s) }
+        // from the third kana, also words the user wrote only inside longer sentences so far (weight 1): two at most
+        if (reading.length >= 3) alts.flatMap { history.completions(it, limit, minWeight = 1) }.sortedByDescending { it.third }
+            .filter { it.second !in out && !history.isBlocked(it.first, it.second) }.take(2).forEach { (r, s, _) -> add(r, s) }
         if (reading.length >= 2) {
             val best = sentences(reading, context).firstOrNull()
             // the converted text so far + a likely particle / auxiliary (聞いた → 聞いたけど), ranked by the LM
