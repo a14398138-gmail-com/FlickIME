@@ -90,44 +90,31 @@ object PredEval {
         var targets = 0; var keys = 0; var saved = 0; var hit = 0; var first1 = 0; var conv1 = 0
         val detail = StringBuilder()
         val t0 = System.nanoTime()
-        fun unesc(s: String) = buildString {
-            var i = 0
-            while (i < s.length) {
-                val c = s[i]
-                if (c == '\\' && i + 1 < s.length) { append(when (s[i + 1]) { 't' -> '\t'; 'n' -> '\n'; else -> s[i + 1] }); i += 2 } else { append(c); i++ }
-            }
-        }
-        File(dir, "events.tsv").forEachLine { line ->
-            val f = line.split('\t')
-            val id = f[0]; val reading = unesc(f[3]); val surface = unesc(f[4]); val ctx = unesc(f.getOrElse(6) { "" })
-            if (f[2] == "1" && f[1] == split) {
+        val learner = EvalLog.ReplayLearner(conv)
+        EvalLog.forEachEvent(File(dir, "events.tsv")) { e ->
+            var fullCands: List<Candidate>? = null
+            if (e.target && e.split == split) {
                 targets++
                 // key presses on the 12-key pad (じ = し + ゛), and the text after each of them
-                val states = Kana.keyStates(reading)
+                val states = Kana.keyStates(e.reading)
                 val n = states.size
                 keys += n
                 var firstAt = -1
                 for (k in 1 until n) {
-                    val shown = shownOf(conv.candidates(states[k - 1], ctx))
-                    if (shown.any { it.kind == Candidate.Kind.PREDICTION && it.surface == surface }) { firstAt = k; break }
+                    val shown = shownOf(conv.candidates(states[k - 1], e.ctx))
+                    if (shown.any { it.kind == Candidate.Kind.PREDICTION && it.surface == e.surface }) { firstAt = k; break }
                 }
                 if (firstAt > 0) { hit++; saved += n - firstAt; if (firstAt == 1) first1++ }
-                val sim = simulate(reading, surface, ctx)
+                val sim = simulate(e.reading, e.surface, e.ctx)
                 simCost += sim; simBase += n + 1
-                if (surface !in seenSurfaces) { newCost += sim; newBase += n + 1; newTargets++ }
-                val top = conv.candidates(reading, ctx).firstOrNull()?.surface
-                if (top == surface) conv1++
-                detail.append("$id\t$reading\t$surface\tfirst=$firstAt/$n\tsim=$sim/${n + 1}\tconv=${top == surface}\t$top\n")
+                if (e.surface !in seenSurfaces) { newCost += sim; newBase += n + 1; newTargets++ }
+                fullCands = conv.candidates(e.reading, e.ctx)
+                val top = fullCands.firstOrNull()?.surface
+                if (top == e.surface) conv1++
+                detail.append("${e.id}\t${e.reading}\t${e.surface}\tfirst=$firstAt/$n\tsim=$sim/${n + 1}\tconv=${top == e.surface}\t$top\n")
             }
-            seenSurfaces.add(surface)
-            // learn it the way the IME does (FlickIMEService.learnFrom): a whole sentence teaches each of
-            // its words lightly (weight 1) and itself (weight 2) when short; anything else counts as a pick
-            val segs = conv.sentences(reading, ctx).firstOrNull { it.surface == surface }?.segments
-            if (segs != null && segs.size >= 2) {
-                var off = 0
-                for ((len, w) in segs) { if (off + len > reading.length) break; conv.history.learn(reading.substring(off, off + len), w, weight = 1); off += len }
-                if (reading.length <= 10) conv.history.learn(reading, surface)
-            } else conv.history.learn(reading, surface)
+            seenSurfaces.add(e.surface)
+            learner.learn(e, if (!e.partial) fullCands else null)
         }
         out?.writeText(detail.toString())
         fun pct(a: Int, b: Int) = "%.1f%%".format(100.0 * a / maxOf(b, 1))

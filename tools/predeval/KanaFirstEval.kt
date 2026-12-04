@@ -43,7 +43,7 @@ object KanaFirstEval {
         }
     }
 
-    fun score(s: Score, conv: Converter, id: String, reading: String, ctx: String, answers: Collection<String>) {
+    fun score(s: Score, conv: Converter, id: String, reading: String, ctx: String, answers: Collection<String>): List<Candidate> {
         val cands = ConvEval.shown(conv, reading, ctx)
         val first = cands.firstOrNull()?.takeIf { it.consumed == reading.length }?.surface
         val kanaRank = cands.indexOfFirst { it.consumed == reading.length && it.surface == reading }
@@ -65,6 +65,7 @@ object KanaFirstEval {
         val topKana = conv.sentences(reading, ctx).firstOrNull()?.surface == reading
         s.detail.append("$id\t${reading.length}\t${if (reading in answers) "kana" else "conv"}\tkrank=${if (kanaRank < 0) "-" else (kanaRank + 1).toString()}\t${if (topKana) "top=kana" else "top=conv"}\t" +
             "${first ?: "-"}\t${answers.first()}\t${cands.firstOrNull()?.kind ?: "-"}\n")
+        return cands
     }
 
     /**
@@ -86,29 +87,15 @@ object KanaFirstEval {
         return if (off == reading.length && j == answer.length) out else null
     }
 
-    private fun unesc(s: String) = buildString {
-        var i = 0
-        while (i < s.length) {
-            val c = s[i]
-            if (c == '\\' && i + 1 < s.length) { append(when (s[i + 1]) { 't' -> '\t'; 'n' -> '\n'; else -> s[i + 1] }); i += 2 } else { append(c); i++ }
-        }
-    }
-
-    /** The author's log, replayed and learned exactly like ConvEval.runLog; partial commits are not scored. */
+    /** The author's log, replayed and learned via [EvalLog.ReplayLearner]; partial commits are not scored. */
     fun runLog(conv: Converter, events: File, split: String): Score {
         val s = Score("log", split)
-        events.forEachLine { line ->
-            val f = line.split('\t')
-            val id = f[0]; val reading = unesc(f[3]); val surface = unesc(f[4]); val ctx = unesc(f.getOrElse(6) { "" })
-            val typed = unesc(f.getOrElse(8) { f[3] })
-            val partial = typed.length > reading.length && typed.startsWith(reading)
-            if (f[1] == split && reading.isNotEmpty() && typed.length <= 40 && !partial) score(s, conv, id, reading, ctx, listOf(surface))
-            val segs = conv.sentences(reading, ctx).firstOrNull { it.surface == surface }?.segments
-            if (segs != null && segs.size >= 2) {
-                var off = 0
-                for ((len, w) in segs) { if (off + len > reading.length) break; conv.history.learn(reading.substring(off, off + len), w, weight = 1); off += len }
-                if (reading.length <= 10) conv.history.learn(reading, surface)
-            } else conv.history.learn(reading, surface)
+        val learner = EvalLog.ReplayLearner(conv)
+        EvalLog.forEachEvent(events) { e ->
+            val shown = if (e.split == split && e.reading.isNotEmpty() && e.typed.length <= 40 && !e.partial) {
+                score(s, conv, e.id, e.reading, e.ctx, listOf(e.surface))
+            } else null
+            learner.learn(e, shown)
         }
         return s
     }
@@ -120,7 +107,7 @@ object KanaFirstEval {
         for (line in file.readLines()) {
             if (line.isBlank()) continue
             val p = line.split('\t')
-            score(s, conv, p[0], unesc(p[1]), unesc(p.getOrElse(2) { "" }), unesc(p[3]).split('\u0001'))
+            score(s, conv, p[0], EvalLog.unesc(p[1]), EvalLog.unesc(p.getOrElse(2) { "" }), EvalLog.unesc(p[3]).split('\u0001'))
         }
         return s
     }

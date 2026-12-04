@@ -91,10 +91,10 @@ object ConvEval {
      * [reading] committed as [answers]; [typed] is what was being composed then: longer than [reading] when only the
      * first word of it was committed (a partial commit), which is scored in the bar [typed] shows.
      */
-    fun score(s: Score, conv: Converter, id: String, reading: String, ctx: String, answers: Collection<String>, typed: String = reading) {
+    fun score(s: Score, conv: Converter, id: String, reading: String, ctx: String, answers: Collection<String>, typed: String = reading): List<Candidate>? {
         val partial = typed.length > reading.length && typed.startsWith(reading)
         // wanted exactly what was typed (all hiragana): Enter commits it, whatever the bar shows
-        if (!partial && reading in answers) { s.kana++; s.taps += 1; s.detail.append("$id\t$reading\t$reading\tenter\n"); return }
+        if (!partial && reading in answers) { s.kana++; s.taps += 1; s.detail.append("$id\t$reading\t$reading\tenter\n"); return null }
         val t0 = System.nanoTime()
         val cands = shown(conv, if (partial) typed else reading, ctx)
         s.ms += (System.nanoTime() - t0) / 1_000_000
@@ -111,33 +111,20 @@ object ConvEval {
         if (idx >= 0) s.rr += 1.0 / (idx + 1)
         s.detail.append("$id\t${if (partial) "$reading<$typed" else reading}\t${answers.first()}\trank=${if (idx < 0) "-" else (idx + 1).toString()}\tbar=$bar\t" +
             cands.take(8).joinToString(" | ") { it.surface } + "\n")
+        return cands
     }
 
-    private fun unesc(s: String) = buildString {
-        var i = 0
-        while (i < s.length) {
-            val c = s[i]
-            if (c == '\\' && i + 1 < s.length) { append(when (s[i + 1]) { 't' -> '\t'; 'n' -> '\n'; else -> s[i + 1] }); i += 2 } else { append(c); i++ }
-        }
-    }
-
-    /** The author's log: replay + learn (same learning as PredEval / the app), score [split]. */
+    /** The author's log: replay + learn (using [EvalLog.ReplayLearner], same as the app), score [split]. */
     fun runLog(conv: Converter, events: File, split: String): Score {
         val s = Score("log", split)
-        events.forEachLine { line ->
-            val f = line.split('\t')
-            val id = f[0]; val reading = unesc(f[3]); val surface = unesc(f[4]); val ctx = unesc(f.getOrElse(6) { "" })
-            // what was being composed (longer for a partial commit; older eval sets lack the column)
-            val typed = unesc(f.getOrElse(8) { f[3] })
+        val learner = EvalLog.ReplayLearner(conv)
+        EvalLog.forEachEvent(events) { e ->
             // every commit counts: what was written plain (= the reading, by Enter or by tapping the kana) costs
             // one press of Enter whatever the bar shows; anything else is looked up in the candidates
-            if (f[1] == split && reading.isNotEmpty() && typed.length <= 40) score(s, conv, id, reading, ctx, listOf(surface), typed)
-            val segs = conv.sentences(reading, ctx).firstOrNull { it.surface == surface }?.segments
-            if (segs != null && segs.size >= 2) {
-                var off = 0
-                for ((len, w) in segs) { if (off + len > reading.length) break; conv.history.learn(reading.substring(off, off + len), w, weight = 1); off += len }
-                if (reading.length <= 10) conv.history.learn(reading, surface)
-            } else conv.history.learn(reading, surface)
+            val shown = if (e.split == split && e.reading.isNotEmpty() && e.typed.length <= 40) {
+                score(s, conv, e.id, e.reading, e.ctx, listOf(e.surface), e.typed)
+            } else null
+            learner.learn(e, shown)
         }
         return s
     }
@@ -149,7 +136,7 @@ object ConvEval {
         for (line in file.readLines()) {
             if (line.isBlank()) continue
             val p = line.split('\t')
-            score(s, conv, p[0], unesc(p[1]), unesc(p.getOrElse(2) { "" }), unesc(p[3]).split('\u0001'))
+            score(s, conv, p[0], EvalLog.unesc(p[1]), EvalLog.unesc(p.getOrElse(2) { "" }), EvalLog.unesc(p[3]).split('\u0001'))
         }
         return s
     }

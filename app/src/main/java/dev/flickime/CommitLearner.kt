@@ -3,6 +3,7 @@ package dev.flickime
 import android.content.Context
 import android.view.inputmethod.InputConnection
 import dev.flickime.engine.Candidate
+import dev.flickime.engine.CommitLearning
 import dev.flickime.engine.CorrectionTracker
 import dev.flickime.engine.UserHistory
 import org.json.JSONObject
@@ -155,51 +156,14 @@ class CommitLearner(private val host: Host) {
     private fun learnFrom(c: Candidate, consumedReading: String, rank: Int, candidates: List<Candidate>): UserHistory.Undo {
         val undo = UserHistory.Undo()
         val conv = Engine.converter ?: return undo
-        val h = conv.history
-        val segs = c.segments
-        when {
-            // (1) a whole sentence: learn every word in it, lightly
-            c.kind == Candidate.Kind.SENTENCE && segs != null && segs.size >= 2 -> {
-                var off = 0
-                for ((len, surf) in segs) {
-                    if (off + len > consumedReading.length) break
-                    val r = consumedReading.substring(off, off + len)
-                    if (conv.worthLearning(r, surf)) h.learn(r, surf, weight = 1, undo = undo)
-                    off += len
-                }
-                if (consumedReading.length <= 10) h.learn(consumedReading, c.surface, undo = undo)
-            }
-            // a prediction is learned under the word's own reading (ありが → ありがとう learns ありがとう)
-            c.kind == Candidate.Kind.PREDICTION && c.fullReading != null -> h.learn(c.fullReading, c.surface, undo = undo)
-            // plain kana committed with ⏎: only short ones mean "I want hiragana here"
-            rank < 0 && consumedReading.length > 6 -> Unit
-            else -> h.learn(consumedReading, c.surface, undo = undo)
-        }
-        // (3) a deliberate pick below the top: the top one gets a small penalty
-        if (rank >= 1 && c.kind != Candidate.Kind.PREDICTION) {
-            val top = candidates.firstOrNull { it.consumed == c.consumed }
-            if (top != null && top.surface != c.surface) h.penalize(consumedReading, top.surface, undo)
-        }
-        compWords.addAll(if (segs != null && c.kind == Candidate.Kind.SENTENCE) sentenceWords(segs, consumedReading, conv) else listOf(c.surface))
+        compWords.addAll(CommitLearning.learn(conv, c, consumedReading, rank, candidates, undo))
         historyDirty = true
         return undo
     }
 
-    /** The words of an accepted sentence that are worth learning (also as word pairs). */
-    private fun sentenceWords(segs: List<Pair<Int, String>>, reading: String, conv: dev.flickime.engine.Converter): List<String> {
-        val out = ArrayList<String>(segs.size)
-        var off = 0
-        for ((len, surf) in segs) {
-            if (off + len > reading.length) break
-            if (conv.worthLearning(reading.substring(off, off + len), surf)) out.add(surf)
-            off += len
-        }
-        return out
-    }
-
     private fun learnPairs(undo: UserHistory.Undo) {
-        val h = Engine.converter?.history ?: return
-        for (i in 1 until compWords.size) h.learnPair(compWords[i - 1], compWords[i], undo)
+        val conv = Engine.converter ?: return
+        CommitLearning.learnPairs(conv, compWords, undo)
         compWords.clear()
     }
 
