@@ -555,19 +555,22 @@ class Converter(
      */
     private fun reorder(list: List<Candidate>, reading: String): List<Candidate> {
         if (history.isEmpty()) return list
-        val groups = LinkedHashMap<Int, MutableList<Candidate>>()
-        for (c in list) groups.getOrPut(c.consumed) { ArrayList() }.add(c)
-        val out = ArrayList<Candidate>(list.size)
-        for ((len, g) in groups) {
+        val groups = LinkedHashMap<Int, MutableList<Int>>()
+        list.forEachIndexed { i, c -> groups.getOrPut(c.consumed) { ArrayList() }.add(i) }
+        val out = arrayOfNulls<Candidate>(list.size)
+        for ((len, slots) in groups) {
             val r = reading.substring(0, len)
-            if (!history.has(r)) { out.addAll(g); continue }
-            // picked before: to the front (most picked first); passed over: a few places down per penalty
-            out.addAll(g.withIndex().sortedBy {
-                val sc = boost(r, it.value.surface)
+            if (!history.has(r)) { slots.forEach { out[it] = list[it] }; continue }
+            // picked before: to the front (most picked first); passed over: a few places down per penalty.
+            // The sorted members go back into the slots the group held, so groups of different lengths
+            // stay interleaved the way candidates() laid them out.
+            val sorted = slots.withIndex().sortedBy {
+                val sc = boost(r, list[it.value].surface)
                 if (sc > 0) -1_000_000.0 - sc else it.index + (if (sc < 0) 3.5 * (-sc) / 600.0 else 0.0)
-            }.map { it.value })
+            }.map { list[it.value] }
+            slots.forEachIndexed { k, slot -> out[slot] = sorted[k] }
         }
-        return out
+        return out.map { it!! }
     }
 
     fun candidates(reading: String, context: String = "", limit: Int = 200): List<Candidate> {
@@ -628,6 +631,15 @@ class Converter(
         if (top.surface == reading || top.surface == Kana.toKatakana(reading)) preds.take(2).forEach { add(it) }
         // the kana itself (Enter commits it anyway) after those
         if (lead !== top) add(Candidate(top.surface, n, Candidate.Kind.SENTENCE, top.segments))
+        // typed on past one word (three or more words in the best split): its first word is what a
+        // partial commit takes; keep it within reach, right behind the best sentence
+        fun addFirstWords() {
+            if (path.size < 3) return
+            val (l, w) = path.first()
+            if (l >= n) return
+            add(Candidate(w, l, Candidate.Kind.WORD))
+        }
+        addFirstWords()
         addAltSentences()
 
         val own = preds.filter { history.count(it.fullReading!!, it.surface) > 0 || userDict.lookup(it.fullReading).any { w -> w.surface == it.surface } }
