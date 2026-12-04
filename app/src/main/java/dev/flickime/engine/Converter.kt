@@ -629,10 +629,9 @@ class Converter(
         // nothing converts the reading (ありが, よろし): a word still being typed, so its two best completions
         // come right after it; otherwise the reading is fully spelled and exact conversions come first
         // (dictionary words the language model never saw are left for later: they are rarely what is being typed)
-        if (top.surface == reading || top.surface == Kana.toKatakana(reading)) preds.filter { p ->
-            lm == null || lm.knows(p.surface + '\u0001' + p.fullReading) || history.count(p.fullReading!!, p.surface) > 0 ||
-                userDict.lookup(p.fullReading).any { w -> w.surface == p.surface }
-        }.take(2).forEach { add(it) }
+        fun plausible(p: Candidate) = lm == null || lm.knows(p.surface + '\u0001' + p.fullReading) ||
+            history.count(p.fullReading!!, p.surface) > 0 || userDict.lookup(p.fullReading).any { w -> w.surface == p.surface }
+        if (top.surface == reading || top.surface == Kana.toKatakana(reading)) preds.filter(::plausible).take(2).forEach { add(it) }
         // the kana itself (Enter commits it anyway) after those
         if (lead !== top) add(Candidate(top.surface, n, Candidate.Kind.SENTENCE, top.segments))
         // typed on past one word (three or more words in the best split): its first word is what a
@@ -644,6 +643,10 @@ class Converter(
             add(Candidate(w, l, Candidate.Kind.WORD))
         }
         addFirstWords()
+        // split into several words although the reading as a whole is no word, and a word starts with all of it:
+        // most likely a long word still being typed (けいたいでん on the way to 携帯電話), so its completions
+        // come before the other ways to split it
+        if (predictionsFirst && path.size >= 2 && full.isEmpty()) preds.filter(::plausible).forEach { add(it) }
         addAltSentences()
 
         val own = preds.filter { history.count(it.fullReading!!, it.surface) > 0 || userDict.lookup(it.fullReading).any { w -> w.surface == it.surface } }
