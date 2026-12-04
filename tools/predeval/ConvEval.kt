@@ -17,6 +17,9 @@ import java.nio.channels.FileChannel
  *   casual = tools/eval/casual.tsv (same format), fresh history
  *
  * Output (grep CONVEVAL):
+ *   part  = partial commits (only the first word of what was typed was committed, e.g. キムチ鍋 out of
+ *           きむちなべのすーぷで…): scored in the bar of what was typed then, where Enter would commit it all;
+ *           they count in one / taps too (log set only; eval sets built before 12/04 lack the column)
  *   one   = MAIN METRIC: share of all commits done with one action after typing the whole reading: Enter when
  *           the answer is the reading itself (plain hiragana), else a tap on a candidate visible in the bar
  *   taps  = mean actions to commit (Enter / visible tap 1, ▼ + tap 2, missing 3 + length), over all commits
@@ -66,11 +69,14 @@ object ConvEval {
     class Score(val set: String, val split: String) {
         /** n = conversions (answer ≠ reading); kana = answers that are the reading itself (one press of Enter) */
         var n = 0; var kana = 0; var top1 = 0; var vis = 0; var miss = 0; var rr = 0.0; var taps = 0; var barN = 0; var ms = 0L
+        /** partial commits (only the first word of what was typed was committed): how many, how many in the bar */
+        var part = 0; var partVis = 0
         val detail = StringBuilder()
         private val all get() = n + kana
         fun line() = "CONVEVAL set=$set split=$split all=$all one=${pa(kana + vis)} taps=${"%.2f".format(taps.toDouble() / maxOf(all, 1))} " +
             "| conv n=$n vis=${p(vis)} top1=${p(top1)} mrr=${"%.3f".format(rr / maxOf(n, 1))} miss=${p(miss)} barN=${"%.1f".format(barN.toDouble() / maxOf(n, 1))} " +
-            "zenz=${if (System.getenv("ZENZ_LIB").isNullOrEmpty()) "off" else "on"} ms/item=${ms / maxOf(n, 1)}"
+            "zenz=${if (System.getenv("ZENZ_LIB").isNullOrEmpty()) "off" else "on"} ms/item=${ms / maxOf(n, 1)}" +
+            (if (part > 0) " | part n=$part vis=${"%.1f".format(100.0 * partVis / part)}%" else "")
         private fun p(a: Int) = "%.1f%%".format(100.0 * a / maxOf(n, 1))
         private fun pa(a: Int) = "%.1f%%".format(100.0 * a / maxOf(all, 1))
     }
@@ -81,14 +87,20 @@ object ConvEval {
         return conv.candidates(reading, ctx)
     }
 
-    fun score(s: Score, conv: Converter, id: String, reading: String, ctx: String, answers: Collection<String>) {
+    /**
+     * [reading] committed as [answers]; [typed] is what was being composed then: longer than [reading] when only the
+     * first word of it was committed (a partial commit), which is scored in the bar [typed] shows.
+     */
+    fun score(s: Score, conv: Converter, id: String, reading: String, ctx: String, answers: Collection<String>, typed: String = reading) {
+        val partial = typed.length > reading.length && typed.startsWith(reading)
         // wanted exactly what was typed (all hiragana): Enter commits it, whatever the bar shows
-        if (reading in answers) { s.kana++; s.taps += 1; s.detail.append("$id\t$reading\t$reading\tenter\n"); return }
+        if (!partial && reading in answers) { s.kana++; s.taps += 1; s.detail.append("$id\t$reading\t$reading\tenter\n"); return }
         val t0 = System.nanoTime()
-        val cands = shown(conv, reading, ctx)
+        val cands = shown(conv, if (partial) typed else reading, ctx)
         s.ms += (System.nanoTime() - t0) / 1_000_000
         val idx = cands.indexOfFirst { it.consumed == reading.length && it.surface in answers }
         val bar = visibleCount(cands)
+        if (partial) { s.part++; if (idx in 0 until bar) s.partVis++ }
         s.n++; s.barN += bar
         when {
             idx < 0 -> { s.miss++; s.taps += 3 + answers.first().length }
@@ -97,7 +109,7 @@ object ConvEval {
         }
         if (idx == 0) s.top1++
         if (idx >= 0) s.rr += 1.0 / (idx + 1)
-        s.detail.append("$id\t$reading\t${answers.first()}\trank=${if (idx < 0) "-" else (idx + 1).toString()}\tbar=$bar\t" +
+        s.detail.append("$id\t${if (partial) "$reading<$typed" else reading}\t${answers.first()}\trank=${if (idx < 0) "-" else (idx + 1).toString()}\tbar=$bar\t" +
             cands.take(8).joinToString(" | ") { it.surface } + "\n")
     }
 
@@ -115,9 +127,11 @@ object ConvEval {
         events.forEachLine { line ->
             val f = line.split('\t')
             val id = f[0]; val reading = unesc(f[3]); val surface = unesc(f[4]); val ctx = unesc(f.getOrElse(6) { "" })
+            // what was being composed (longer for a partial commit; older eval sets lack the column)
+            val typed = unesc(f.getOrElse(8) { f[3] })
             // every commit counts: what was written plain (= the reading, by Enter or by tapping the kana) costs
             // one press of Enter whatever the bar shows; anything else is looked up in the candidates
-            if (f[1] == split && reading.isNotEmpty() && reading.length <= 40) score(s, conv, id, reading, ctx, listOf(surface))
+            if (f[1] == split && reading.isNotEmpty() && typed.length <= 40) score(s, conv, id, reading, ctx, listOf(surface), typed)
             val segs = conv.sentences(reading, ctx).firstOrNull { it.surface == surface }?.segments
             if (segs != null && segs.size >= 2) {
                 var off = 0

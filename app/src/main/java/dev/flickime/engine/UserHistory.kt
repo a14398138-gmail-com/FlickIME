@@ -124,9 +124,10 @@ class UserHistory {
 
     /**
      * Things the user committed whose reading starts with [prefix] (and is longer):
-     * (reading, surface, score), most used first. Only deliberate picks count (weight >= 2).
+     * (reading, surface, score), most used first. Only deliberate picks count (weight >= [minWeight], 2 by default);
+     * [minWeight] 1 also takes the words seen inside accepted sentences.
      */
-    @Synchronized fun completions(prefix: String, limit: Int): List<Triple<String, String, Int>> {
+    @Synchronized fun completions(prefix: String, limit: Int, minWeight: Int = 2): List<Triple<String, String, Int>> {
         if (prefix.isEmpty()) return emptyList()
         val out = ArrayList<Triple<String, String, Int>>()
         for ((r, surfaces) in byReading.subMap(prefix, true, prefix + '\uffff', false)) {
@@ -135,7 +136,7 @@ class UserHistory {
                 // a bare kana commit (ぎんがが) is not a word worth suggesting
                 if (sf == r) continue
                 // from a single character, only things picked more than once
-                if ((pos[key(r, sf)] ?: 0) < (if (prefix.length == 1) 4 else 2)) continue
+                if ((pos[key(r, sf)] ?: 0) < (if (prefix.length == 1) 4 else minWeight)) continue
                 val sc = score(r, sf)
                 if (sc > 0) out.add(Triple(r, sf, sc))
             }

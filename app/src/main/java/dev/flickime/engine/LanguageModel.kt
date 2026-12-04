@@ -97,6 +97,12 @@ class LanguageModel(buf: ByteBuffer) {
 
     fun knows(word: String) = find(uniKeys, nUni, fold(hash(word))) >= 0
 
+    /** Unigram cost of [word] (surface + '\u0001' + reading), or null when the model has not seen it. */
+    fun unigram(word: String): Int? {
+        val wi = find(uniKeys, nUni, fold(hash(word)))
+        return if (wi < 0) null else deq(b.get(uniP + wi))
+    }
+
     companion object {
         const val MAGIC = 0x314D4C46 // "FLM1": bigrams
         const val MAGIC2 = 0x324D4C46 // "FLM2": bigrams + trigrams

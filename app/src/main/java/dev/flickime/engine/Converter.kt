@@ -519,6 +519,14 @@ class Converter(
     /** Best segmentation. Returns list of (readingLen, surface). */
     fun bestPath(reading: String): List<Pair<Int, String>> = sentences(reading).firstOrNull()?.segments ?: emptyList()
 
+    /**
+     * Is a word of an accepted sentence worth learning? Not a piece left in kana that is no word at all: zenz's
+     * sentences are split into words by [align], and a kana stretch running over several words comes out as one
+     * piece (about 1.5% of the words learned from sentences in the author's log).
+     */
+    fun worthLearning(reading: String, surface: String): Boolean =
+        surface != reading || dict.range(reading, 0, reading.length) != null || userDict.lookup(reading).isNotEmpty()
+
     /** Dictionary-only Viterbi (no language model); for comparisons. */
     fun viterbiPath(reading: String): List<Pair<Int, String>> =
         if (reading.isEmpty()) emptyList() else synchronized(this) { toSegments(viterbi(build(reading))) }
@@ -547,19 +555,22 @@ class Converter(
      */
     private fun reorder(list: List<Candidate>, reading: String): List<Candidate> {
         if (history.isEmpty()) return list
-        val groups = LinkedHashMap<Int, MutableList<Candidate>>()
-        for (c in list) groups.getOrPut(c.consumed) { ArrayList() }.add(c)
-        val out = ArrayList<Candidate>(list.size)
-        for ((len, g) in groups) {
+        val groups = LinkedHashMap<Int, MutableList<Int>>()
+        list.forEachIndexed { i, c -> groups.getOrPut(c.consumed) { ArrayList() }.add(i) }
+        val out = arrayOfNulls<Candidate>(list.size)
+        for ((len, slots) in groups) {
             val r = reading.substring(0, len)
-            if (!history.has(r)) { out.addAll(g); continue }
-            // picked before: to the front (most picked first); passed over: a few places down per penalty
-            out.addAll(g.withIndex().sortedBy {
-                val sc = boost(r, it.value.surface)
+            if (!history.has(r)) { slots.forEach { out[it] = list[it] }; continue }
+            // picked before: to the front (most picked first); passed over: a few places down per penalty.
+            // The sorted members go back into the slots the group held, so groups of different lengths
+            // stay interleaved the way candidates() laid them out.
+            val sorted = slots.withIndex().sortedBy {
+                val sc = boost(r, list[it.value].surface)
                 if (sc > 0) -1_000_000.0 - sc else it.index + (if (sc < 0) 3.5 * (-sc) / 600.0 else 0.0)
-            }.map { it.value })
+            }.map { list[it.value] }
+            slots.forEachIndexed { k, slot -> out[slot] = sorted[k] }
         }
-        return out
+        return out.map { it!! }
     }
 
     fun candidates(reading: String, context: String = "", limit: Int = 200): List<Candidate> {
@@ -590,12 +601,60 @@ class Converter(
         val preds = predictions(reading, context)
         // other whole-sentence readings when the reading spans several words: zenz's top five in all
         // (GLM loop of 11/29; with N-best 24: test one 98.0 -> 98.3, miss 1.1 -> 0.5)
-        fun addAltSentences() { if (path.size >= 2) ranked.drop(1).filter { it !== lead }.take(4).forEach { add(Candidate(it.surface, n, Candidate.Kind.SENTENCE, it.segments)) } }
+        // an alternative that only re-spells one-kana pieces of a sentence already shown (a particle / auxiliary
+        // turned into a single kanji or katakana) is n-gram noise: it is skipped so the slots go to real variants
+        fun trivialVariant(a: List<Pair<Int, String>>, b: List<Pair<Int, String>>): Boolean {
+            if (a.size != b.size) return false
+            var diff = false
+            for (i in a.indices) {
+                if (a[i].first != b[i].first) return false
+                if (a[i].second != b[i].second) { if (a[i].first != 1) return false; diff = true }
+            }
+            return diff
+        }
+        val deferredAlts = ArrayList<Candidate>()
+        fun addAltSentences() {
+            if (path.size < 2) return
+            val shown = ArrayList<List<Pair<Int, String>>>().apply { add(path) }
+            var k = 0
+            for (r in ranked.drop(1)) {
+                if (k >= 4) break
+                if (r === lead) continue
+                val seg = r.segments
+                if (altSkip && shown.any { trivialVariant(it, seg) }) { deferredAlts.add(Candidate(r.surface, n, Candidate.Kind.SENTENCE, seg)); continue }
+                shown.add(seg); k++
+                add(Candidate(r.surface, n, Candidate.Kind.SENTENCE, seg))
+            }
+        }
         // nothing converts the reading (ありが, よろし): a word still being typed, so its two best completions
         // come right after it; otherwise the reading is fully spelled and exact conversions come first
-        if (top.surface == reading || top.surface == Kana.toKatakana(reading)) preds.take(2).forEach { add(it) }
+        // (dictionary words the language model never saw are left for later: they are rarely what is being typed)
+        fun plausible(p: Candidate) = lm == null || lm.knows(p.surface + '\u0001' + p.fullReading) ||
+            history.count(p.fullReading!!, p.surface) > 0 || userDict.lookup(p.fullReading).any { w -> w.surface == p.surface }
+        if (top.surface == reading || top.surface == Kana.toKatakana(reading)) preds.filter(::plausible).take(2).forEach { add(it) }
         // the kana itself (Enter commits it anyway) after those
         if (lead !== top) add(Candidate(top.surface, n, Candidate.Kind.SENTENCE, top.segments))
+        // typed on past one word (three or more words in the best split): its first word is what a
+        // partial commit takes; keep it within reach, right behind the best sentence
+        fun addFirstWords() {
+            if (path.size < 3) return
+            val (l, w) = path.first()
+            if (l >= n) return
+            add(Candidate(w, l, Candidate.Kind.WORD))
+        }
+        addFirstWords()
+        // split into several words although the reading as a whole is no word, and a word starts with all of it:
+        // most likely a long word still being typed (けいたいでん on the way to 携帯電話), so its completions
+        // come before the other ways to split it. When the reading is a word too, only the best completion, and
+        // only if the language model finds it more common than any of the reading's first three words (the split
+        // already says that word is unlikely); the other splits keep the rest of the bar
+        if (predictionsFirst && path.size >= 2) {
+            if (full.isEmpty()) preds.filter(::plausible).forEach { add(it) }
+            else if (lm != null) {
+                val exact = full.take(3).minOf { lm.unigram(it + '\u0001' + reading) ?: Int.MAX_VALUE }
+                preds.filter { p -> (lm.unigram(p.surface + '\u0001' + p.fullReading) ?: Int.MAX_VALUE) < exact }.take(1).forEach { add(it) }
+            }
+        }
         addAltSentences()
 
         val own = preds.filter { history.count(it.fullReading!!, it.surface) > 0 || userDict.lookup(it.fullReading).any { w -> w.surface == it.surface } }
@@ -640,6 +699,7 @@ class Converter(
             english[r]?.forEach { add(Candidate(it, l, Candidate.Kind.ENGLISH)) }
             if (idx == 0) symbols[r]?.take(8)?.forEach { add(Candidate(it, l, Candidate.Kind.SYMBOL)) }
         }
+        deferredAlts.forEach { add(it) }
         return reorder(out.values.toList(), reading)
     }
 
@@ -663,6 +723,9 @@ class Converter(
         val alts = Kana.lastKanaForms(reading)
         alts.flatMap { history.completions(it, limit) }.sortedByDescending { it.third }.forEach { (r, s, _) -> add(r, s) }
         alts.flatMap { userDict.completions(it).take(limit) }.forEach { (r, s) -> add(r, s) }
+        // from the third kana, also words the user wrote only inside longer sentences so far (weight 1): two at most
+        if (reading.length >= 3) alts.flatMap { history.completions(it, limit, minWeight = 1) }.sortedByDescending { it.third }
+            .filter { it.second !in out && !history.isBlocked(it.first, it.second) }.take(2).forEach { (r, s, _) -> add(r, s) }
         if (reading.length >= 2) {
             val best = sentences(reading, context).firstOrNull()
             // the converted text so far + a likely particle / auxiliary (聞いた → 聞いたけど), ranked by the LM
@@ -713,6 +776,7 @@ class Converter(
     }
 
     var predictionsFirst = true
+    var altSkip = true
     var slipFixes = true
     // particle / auxiliary endings (聞いた → 聞いたけど): off at the author's request
     var phrasePredictions = false
@@ -765,16 +829,24 @@ class Converter(
     private fun dictPredictions(reading: String): List<Triple<String, String, Int>> {
         val one = reading.length == 1
         if (one) synchronized(firstCharPredictions) { firstCharPredictions[reading]?.let { return it } }
-        // short completions first: each extra character costs a bit
-        val res = dict.completions(reading, maxExtra = if (one) 4 else 6, limit = 24, pos = { predictIds == null || it in predictIds },
-            scan = if (one) Int.MAX_VALUE else 4000)
-            // rare additions (web names, cost >= 6000) only if the language model has seen them;
-            // the user's own rare words come from their history instead
-            .map { (r, sf, cost) -> Triple(r, sf, if (lm == null || lm.knows(sf + '\u0001' + r)) cost else cost + 1500) }
-            .filter { it.third < (if (one) 6000 else 7500) }
-            .filter { (r, s, _) -> !s.all { it in 'ぁ'..'ゖ' } || r.length - reading.length >= (if (reading.length >= 3) 1 else 2) }
-            .sortedBy { (r, _, cost) -> cost + 350 * (r.length - reading.length) }
-            .take(8)
+        val kanaOk = { r: String, s: String -> !s.all { it in 'ぁ'..'ゖ' } || r.length - reading.length >= (if (reading.length >= 3) 1 else 2) }
+        val all = dict.completions(reading, maxExtra = if (one) 4 else 6, limit = if (lm == null) 24 else Int.MAX_VALUE,
+            pos = { predictIds == null || it in predictIds }, scan = if (one) Int.MAX_VALUE else 4000)
+        val res = if (lm != null) {
+            // ranked by how often the language model's corpus uses the word (its unigram cost), which already
+            // favours short words; a word the model never saw ranks by its dictionary cost plus a margin.
+            // Dictionary costs put names and rare compounds first: on the author's log (12/04) ksr 1.8 -> 2.8 dev
+            all.map { (r, sf, cost) -> Triple(r, sf, lm.unigram(sf + '\u0001' + r) ?: (cost + 2000)) }
+                .filter { (r, s, _) -> kanaOk(r, s) }
+                .sortedBy { it.third }
+                .take(8)
+        } else {
+            // short completions first: each extra character costs a bit
+            all.filter { it.third < (if (one) 6000 else 7500) }
+                .filter { (r, s, _) -> kanaOk(r, s) }
+                .sortedBy { (r, _, cost) -> cost + 350 * (r.length - reading.length) }
+                .take(8)
+        }
         if (one) synchronized(firstCharPredictions) { firstCharPredictions[reading] = res }
         return res
     }

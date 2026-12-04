@@ -163,7 +163,8 @@ class CommitLearner(private val host: Host) {
                 var off = 0
                 for ((len, surf) in segs) {
                     if (off + len > consumedReading.length) break
-                    h.learn(consumedReading.substring(off, off + len), surf, weight = 1, undo = undo)
+                    val r = consumedReading.substring(off, off + len)
+                    if (conv.worthLearning(r, surf)) h.learn(r, surf, weight = 1, undo = undo)
                     off += len
                 }
                 if (consumedReading.length <= 10) h.learn(consumedReading, c.surface, undo = undo)
@@ -179,9 +180,21 @@ class CommitLearner(private val host: Host) {
             val top = candidates.firstOrNull { it.consumed == c.consumed }
             if (top != null && top.surface != c.surface) h.penalize(consumedReading, top.surface, undo)
         }
-        compWords.addAll(if (segs != null && c.kind == Candidate.Kind.SENTENCE) segs.map { it.second } else listOf(c.surface))
+        compWords.addAll(if (segs != null && c.kind == Candidate.Kind.SENTENCE) sentenceWords(segs, consumedReading, conv) else listOf(c.surface))
         historyDirty = true
         return undo
+    }
+
+    /** The words of an accepted sentence that are worth learning (also as word pairs). */
+    private fun sentenceWords(segs: List<Pair<Int, String>>, reading: String, conv: dev.flickime.engine.Converter): List<String> {
+        val out = ArrayList<String>(segs.size)
+        var off = 0
+        for ((len, surf) in segs) {
+            if (off + len > reading.length) break
+            if (conv.worthLearning(reading.substring(off, off + len), surf)) out.add(surf)
+            off += len
+        }
+        return out
     }
 
     private fun learnPairs(undo: UserHistory.Undo) {
