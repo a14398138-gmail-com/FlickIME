@@ -247,4 +247,17 @@ class ConverterTest {
         // correctly typed text gets no repair
         assertTrue(conv.slipFix("きょうはいいてんきですね") == null)
     }
+
+    @Test fun reconversionsOfferOneWordSwaps() {
+        conv.history.clear()
+        val cands = conv.candidates("せんせいのこうえん").map { it.surface }
+        assertTrue("先生の講演" in cands && "先生の公演" in cands)
+    }
+
+    @Test fun shortPlainKanaStaysFirst() {
+        conv.history.clear()
+        // one- and two-kana readings where the n-gram model prefers the plain kana keep it first
+        assertEquals("で", top("で"))
+        assertEquals("と", top("と"))
+    }
 }

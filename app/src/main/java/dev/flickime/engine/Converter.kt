@@ -220,23 +220,33 @@ class Converter(
         return out
     }
 
-    private fun lmScore(nodes: List<Node>, reading: String): Int {
+    private fun lmScore(nodes: List<Node>, reading: String): Int =
+        lmScore(nodes.size, { hashOf(nodes[it], reading) }, { surfaceOf(nodes[it]) })
+
+    /** [lmScore] of a sentence given as its words (readingLength, surface). */
+    private fun lmScoreOf(segs: List<Pair<Int, String>>, reading: String): Int {
+        val offs = IntArray(segs.size); var o = 0
+        for (i in segs.indices) { offs[i] = o; o += segs[i].first }
+        return lmScore(segs.size, { LanguageModel.hash(segs[it].second + '\u0001' + reading.substring(offs[it], offs[it] + segs[it].first)) }, { segs[it].second })
+    }
+
+    private inline fun lmScore(size: Int, hash: (Int) -> Long, surface: (Int) -> String): Int {
         val m = lm ?: return 0
         var c = 0
         var prev2 = 0L
         var first = true
         var prev = LanguageModel.BOS
         var prevSurface: String? = null
-        for (n in nodes) {
-            val h = hashOf(n, reading)
+        for (i in 0 until size) {
+            val h = hash(i)
             c += if (first) m.cost(prev, h) else m.cost(prev2, prev, h)
             first = false
             prev2 = prev; prev = h
         }
         c += if (first) m.cost(prev, LanguageModel.EOS) else m.cost(prev2, prev, LanguageModel.EOS)
         var bonus = 0
-        for (n in nodes) {
-            val s = surfaceOf(n)
+        for (i in 0 until size) {
+            val s = surface(i)
             if (prevSurface != null) bonus += minOf(history.pair(prevSurface, s), 5) * PAIR_BONUS
             prevSurface = s
         }
@@ -308,7 +318,15 @@ class Converter(
         val gen = if (zenzGenerate && reading.length >= 2) z.generate(reading, context)
             ?.takeIf { g -> g != reading && g != Kana.toKatakana(reading) && base.none { it.surface == g } }
             ?.let { g -> align(reading, g) } else null
-        val all = if (gen != null) base + Sentence(gen, base.last().score + zenzGenPenalty) else base
+        val genSentence = gen?.let { Sentence(it, base.last().score + zenzGenPenalty) }
+        val scored = base + listOfNotNull(genSentence)
+        // re-conversions of the best sentence and of zenz's own: the same call scores them (they share most of
+        // their text with the sentence they come from, so they add little work)
+        val room = minOf(reconvertZenz, ZENZ_MAX_CANDIDATES - scored.size)
+        val extra = if (room <= 0) emptyList() else synchronized(this) {
+            reconversions(reading, listOfNotNull(base.first(), genSentence)).filter { v -> scored.none { it.surface == v.surface } }.take(room)
+        }
+        val all = scored + extra
         val nll = z.score(reading, context, all.map { it.surface }) ?: return false
         val ranked = all.indices.sortedBy { all[it].score * zenzWeight / 1000f + nll[it] }.map { all[it] }
         synchronized(this) {
@@ -387,6 +405,47 @@ class Converter(
         val withDigits = if (numbers) withDigitVariants(result, reading) else result
         cache[key] = withDigits
         return withDigits
+    }
+
+    /**
+     * Re-conversion (Gboard-style): each of [sens] with one word, or two neighbouring words taken together, swapped
+     * for another word of the same piece of the reading (先生の講演 → 先生の公演, 小|銭入れ → 小銭入れ). The words
+     * come from the dictionary and the user's own words, the user's picks first; only words the language model has
+     * seen or the user has written (to the LM every unseen word costs the same, which makes rare entries look as
+     * good as common ones). Scored as the sentence it came from plus the LM's change, minus the user's liking of the
+     * new word; best first. Pieces of one kana (particles) are left alone.
+     */
+    var reconvertFrom = 2
+    var reconvertPerWord = 4
+    var reconvertTake = 4
+    /** How many re-conversions zenz scores along with the N-best (at most [ZENZ_MAX_CANDIDATES] in all). */
+    var reconvertZenz = 4
+
+    private fun reconversions(reading: String, sens: List<Sentence>): List<Sentence> {
+        val m = lm ?: return emptyList()
+        val res = ArrayList<Sentence>()
+        for (sen in sens) {
+            val segs = sen.segments
+            if (segs.size < 2) continue
+            val offs = IntArray(segs.size + 1)
+            for (i in segs.indices) offs[i + 1] = offs[i] + segs[i].first
+            if (offs[segs.size] != reading.length) continue
+            val base = lmScoreOf(segs, reading)
+            for (k in segs.indices) for (span in 1..2) {
+                if (k + span > segs.size) break
+                val start = offs[k]; val end = offs[k + span]
+                if (end - start < 2) continue
+                val r = reading.substring(start, end)
+                val cur = segs.subList(k, k + span).joinToString("") { it.second }
+                for (w in words(r, reconvertPerWord + 1)) {
+                    if (w == cur) continue
+                    if (!(m.knows(w + '\u0001' + r) || history.count(r, w) > 0 || userDict.lookup(r).any { it.surface == w })) continue
+                    val v = segs.subList(0, k) + (r.length to w) + segs.subList(k + span, segs.size)
+                    res.add(Sentence(v, sen.score + lmScoreOf(v, reading) - base - boost(r, w)))
+                }
+            }
+        }
+        return res.sortedBy { it.score }.distinctBy { it.surface }
     }
 
     /** 一時 / 三桁 / 十八 → 1時 / 3桁 / 18: each sentence with kanji numbers gets a digit twin (just behind it). */
@@ -587,7 +646,19 @@ class Converter(
         val path = lead.segments
         // the bare kana reading has its own candidate further down; as a word it only wastes a bar slot
         val full = words(reading, limit).filter { it != reading }
-        add(Candidate(lead.surface, n, Candidate.Kind.SENTENCE, path))
+        // The first candidate is what gets tapped without looking. When the reading itself is the best
+        // sentence and only the leading conversion disagrees, the kana keeps the first slot: the same
+        // sentence with its one-kana words left in kana (と→十 / で→出) if there are any, else the plain
+        // reading for one- and two-kana readings; the conversion follows after any typing predictions.
+        val particleVariant = kanaParticles(reading, lead)
+        val kanaFirst = when {
+            lead === top -> null
+            particleVariant != null -> particleVariant
+            reading.length <= 2 -> top
+            else -> null
+        }
+        val firstSentence = kanaFirst ?: lead
+        add(Candidate(firstSentence.surface, n, Candidate.Kind.SENTENCE, firstSentence.segments))
         // a ま ⇄ ゛ slip, repaired, right behind the best guess (only when it reads far better)
         if (slipFixes) slipFix(reading)?.let { add(Candidate(it.surface, n, Candidate.Kind.WORD)) }
         // English spelled in kana (いーえるあいふぁいぶ → eli5): right after the best guess when it takes
@@ -612,8 +683,22 @@ class Converter(
             }
             return diff
         }
+        // the last word of a longer reading (きょうはさぶえ → 今日はサブエージェント): its best completion
+        // comes behind one of the other ways to split the reading (they stay in reach for a partial commit),
+        // before the rest of the predictions, when it is two or more kana longer (one more kana saves no press)
+        // and the typed tail is no word, or the language model finds the completed word more common than its words
+        val tails = if (tailPredictions && tailPos != 0) tailCompletions(reading, context) else emptyList()
+        val tailFirstCands = if (predictionsFirst && path.size >= 2 && lm != null) tails.firstOrNull { t ->
+            val tail = reading.substring(t.start)
+            if (t.wordReading.length < tail.length + 2) return@firstOrNull false
+            val known = lm.unigram(t.word + '\u0001' + t.wordReading)
+            val exact = words(tail, 3)
+            if (exact.isEmpty()) known != null || history.count(t.wordReading, t.word) > 0
+            else known != null && known < exact.minOf { lm.unigram(it + '\u0001' + tail) ?: Int.MAX_VALUE } &&
+                exact.any { lm.knows(it + '\u0001' + tail) }
+        }?.let { tailCandidates(listOf(it), n) } ?: emptyList() else emptyList()
         val deferredAlts = ArrayList<Candidate>()
-        fun addAltSentences() {
+        fun addAltSentences(tailAfter: Int = -1) {
             if (path.size < 2) return
             val shown = ArrayList<List<Pair<Int, String>>>().apply { add(path) }
             var k = 0
@@ -624,6 +709,7 @@ class Converter(
                 if (altSkip && shown.any { trivialVariant(it, seg) }) { deferredAlts.add(Candidate(r.surface, n, Candidate.Kind.SENTENCE, seg)); continue }
                 shown.add(seg); k++
                 add(Candidate(r.surface, n, Candidate.Kind.SENTENCE, seg))
+                if (k == tailAfter) tailFirstCands.forEach { add(it) }
             }
         }
         // nothing converts the reading (ありが, よろし): a word still being typed, so its two best completions
@@ -632,8 +718,14 @@ class Converter(
         fun plausible(p: Candidate) = lm == null || lm.knows(p.surface + '\u0001' + p.fullReading) ||
             history.count(p.fullReading!!, p.surface) > 0 || userDict.lookup(p.fullReading).any { w -> w.surface == p.surface }
         if (top.surface == reading || top.surface == Kana.toKatakana(reading)) preds.filter(::plausible).take(2).forEach { add(it) }
-        // the kana itself (Enter commits it anyway) after those
-        if (lead !== top) add(Candidate(top.surface, n, Candidate.Kind.SENTENCE, top.segments))
+        // the kana itself (Enter commits it anyway) or the deferred leading conversion after those
+        if (lead !== top) {
+            val secondSentence = if (kanaFirst != null) lead else top
+            add(Candidate(secondSentence.surface, n, Candidate.Kind.SENTENCE, secondSentence.segments))
+            if (kanaFirst != null && kanaFirst !== top && kanaFirst.surface != reading) {
+                add(Candidate(top.surface, n, Candidate.Kind.SENTENCE, top.segments))
+            }
+        }
         // typed on past one word (three or more words in the best split): its first word is what a
         // partial commit takes; keep it within reach, right behind the best sentence
         fun addFirstWords() {
@@ -655,7 +747,9 @@ class Converter(
                 preds.filter { p -> (lm.unigram(p.surface + '\u0001' + p.fullReading) ?: Int.MAX_VALUE) < exact }.take(1).forEach { add(it) }
             }
         }
-        addAltSentences()
+        // the reading as a whole is a word, but the best guess splits it: that word before the other splits
+        if (path.size >= 2) full.firstOrNull()?.let { add(Candidate(it, n, Candidate.Kind.WORD)) }
+        addAltSentences(1)
 
         val own = preds.filter { history.count(it.fullReading!!, it.surface) > 0 || userDict.lookup(it.fullReading).any { w -> w.surface == it.surface } }
         own.forEach { add(it) }
@@ -663,6 +757,15 @@ class Converter(
         fun addDictPredictions() { if (predsAdded) return; predsAdded = true; preds.forEach { add(it) } }
         // while typing several words, predictions matter more than other ways to split what is typed
         if (predictionsFirst && path.size >= 2) addDictPredictions()
+        // the best sentences with one word converted differently, for when only that word is wrong
+        if (path.size >= 2 && reconvertTake > 0) {
+            val from = listOf(lead) + ranked.filter { it !== lead && it.surface != reading && it.surface != Kana.toKatakana(reading) }.take(reconvertFrom - 1)
+            reconversions(reading, from).take(reconvertTake).forEach { add(Candidate(it.surface, n, Candidate.Kind.SENTENCE, it.segments)) }
+        }
+        // one-kana words of the lead left in kana, kept behind reconversions so particles turned kanji stay reachable
+        if (particleVariant != null && particleVariant.surface != reading) {
+            add(Candidate(particleVariant.surface, n, Candidate.Kind.SENTENCE, particleVariant.segments))
+        }
 
         val en = english[reading].orEmpty()
         val sym = symbols[reading].orEmpty()
@@ -680,7 +783,7 @@ class Converter(
         kanjiOf(reading).forEach { add(Candidate(it, n, Candidate.Kind.WORD)) }
         if (spelled != null && spelled.length == 1) { add(Candidate(spelled, n, Candidate.Kind.ENGLISH)); add(Candidate(spelled.uppercase(), n, Candidate.Kind.ENGLISH)) }
         addDictPredictions()
-        if (tailPos == 1) tailCandidates(reading, context).forEach { add(it) }
+        if (tailPos == 1) tailCandidates(tails, n).forEach { add(it) }
 
         // first segment of the best path, then other prefixes (longest first)
         val firstLen = path.firstOrNull()?.first ?: n
@@ -690,7 +793,7 @@ class Converter(
         }
         add(Candidate(reading, n, Candidate.Kind.KANA))
         add(Candidate(Kana.toKatakana(reading), n, Candidate.Kind.KANA))
-        if (tailPos == 2) tailCandidates(reading, context).forEach { add(it) }
+        if (tailPos == 2) tailCandidates(tails, n).forEach { add(it) }
         if (firstLen < n) path.firstOrNull()?.let { add(Candidate(it.second, firstLen, Candidate.Kind.WORD)) }
         for ((idx, l) in prefixLens.withIndex()) {
             val r = reading.substring(0, l)
@@ -701,6 +804,20 @@ class Converter(
         }
         deferredAlts.forEach { add(it) }
         return reorder(out.values.toList(), reading)
+    }
+
+    /** [conv] with its one-kana words left in kana (a particle turned into a single kanji), or null. */
+    private fun kanaParticles(reading: String, conv: Sentence): Sentence? {
+        var off = 0
+        val segs = ArrayList<Pair<Int, String>>()
+        var changed = false
+        for ((len, w) in conv.segments) {
+            if (off + len > reading.length) return null
+            val r = reading.substring(off, off + len); off += len
+            if (len == 1 && w != r) { segs.add(len to r); changed = true } else segs.add(len to w)
+        }
+        if (off != reading.length || !changed) return null
+        return Sentence(segs, conv.score)
     }
 
     /**
@@ -751,28 +868,36 @@ class Converter(
     var tailPos = System.getenv("EVAL_TAIL_POS")?.toInt() ?: 1
 
     fun tailCandidates(reading: String, context: String): List<Candidate> =
-        if (!tailPredictions) emptyList()
-        else tailPredictions(reading, context).filter { (r, s) -> !history.isBlocked(r, s) }
-            .map { (r, s) -> Candidate(s, reading.length, Candidate.Kind.PREDICTION, fullReading = r) }
+        if (!tailPredictions) emptyList() else tailCandidates(tailCompletions(reading, context), reading.length)
 
-    private fun tailPredictions(reading: String, context: String): List<Pair<String, String>> {
+    private fun tailCandidates(tails: List<Tail>, n: Int): List<Candidate> =
+        tails.filter { !history.isBlocked(it.reading, it.surface) }
+            .map { Candidate(it.surface, n, Candidate.Kind.PREDICTION, fullReading = it.reading) }
+
+    /** A completion of the last word of a longer reading: the whole text, where the word starts, and the word itself. */
+    private class Tail(val reading: String, val surface: String, val start: Int, val wordReading: String, val word: String)
+
+    private fun tailPredictions(reading: String, context: String): List<Pair<String, String>> =
+        tailCompletions(reading, context).map { it.reading to it.surface }
+
+    private fun tailCompletions(reading: String, context: String): List<Tail> {
         val n = reading.length
         if (n < tailMin + 2) return emptyList()
         val best = sentences(reading, context).firstOrNull() ?: return emptyList()
         // split points: where the best conversion starts a word, leaving tailMin..tailMax chars still being typed
         val starts = ArrayList<Int>(); var off = 0
         for ((len, _) in best.segments) { starts.add(off); off += len }
-        val res = ArrayList<Triple<String, String, Int>>()
+        val res = ArrayList<Pair<Tail, Int>>()
         for (s in starts.filter { it >= 2 && n - it in tailMin..tailMax }.sortedDescending().take(2)) {
             val head = reading.substring(0, s); val tail = reading.substring(s)
             val headConv = sentences(head, context).firstOrNull()?.surface ?: continue
             val alts = Kana.lastKanaForms(tail)
             // own words first (by how much they are used), then dictionary words
             alts.flatMap { history.completions(it, 4) }.sortedByDescending { it.third }.take(2)
-                .forEach { (r, sf, _) -> res.add(Triple(head + r, headConv + sf, 0)) }
-            if (!tailOwnOnly) dictPredictions(tail).take(2).forEach { (r, sf, cost) -> res.add(Triple(head + r, headConv + sf, cost)) }
+                .forEach { (r, sf, _) -> res.add(Tail(head + r, headConv + sf, s, r, sf) to 0) }
+            if (!tailOwnOnly) dictPredictions(tail).take(2).forEach { (r, sf, cost) -> res.add(Tail(head + r, headConv + sf, s, r, sf) to cost) }
         }
-        return res.sortedBy { it.third }.distinctBy { it.second }.take(tailTake).map { it.first to it.second }
+        return res.sortedBy { it.second }.distinctBy { it.first.surface }.take(tailTake).map { it.first }
     }
 
     var predictionsFirst = true
@@ -901,6 +1026,8 @@ class Converter(
         const val USER_COST = 3000
         const val DEFAULT_LM_WEIGHT = 0.35f
         const val NBEST = 8
+        /** zenz_jni.cpp scores at most 15 candidates in one call (MAX_SEQ 16; sequence 0 holds the prompt). */
+        const val ZENZ_MAX_CANDIDATES = 15
         const val NBEST_MARGIN = 5000
         const val MAX_POPS = 4000
         const val PAIR_BONUS = 800
