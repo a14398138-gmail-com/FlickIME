@@ -108,7 +108,7 @@ object Layouts {
         '5' to listOf("⁵", "₅", "Ⅴ", "ⅴ"), '6' to listOf("⁶", "₆", "Ⅵ", "ⅵ"), '7' to listOf("⁷", "₇", "Ⅶ", "ⅶ"), '8' to listOf("⁸", "₈", "Ⅷ", "ⅷ"),
         '9' to listOf("⁹", "₉", "Ⅸ", "ⅸ"), '0' to listOf("⁰", "₀", "Ⅹ", "ⅹ", "Ⅺ", "Ⅻ"),
         // symbol keys: the more-keys of Gboard's / LatinIME's symbol pages (rowkeys_symbols*.xml)
-        '=' to listOf("≠", "≈", "∞"), '-' to listOf("_", "–", "—", "·"), '\'' to listOf("‘", "’", "‹", "›"),
+        '=' to listOf("≠", "≈", "∞"), '-' to listOf("_", "–", "—", "·", "⁻", "₋", "−"), '\'' to listOf("‘", "’", "‹", "›"),
         // period (LatinIME morekeys_punctuation)
         '.' to listOf(",", "?", "!", "#", ")", "(", "/", ";", "'", "@", ":", "-", "\"", "+", "%", "&"),
     )
