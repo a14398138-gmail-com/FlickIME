@@ -23,6 +23,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 import dev.flickime.engine.Candidate
 import dev.flickime.engine.Converter
+import dev.flickime.engine.CorrectionTracker
 import dev.flickime.engine.Dictionary
 import dev.flickime.engine.GlideDecoder
 import dev.flickime.engine.LanguageModel
@@ -192,11 +193,56 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
     /** Words committed so far in the current composition; adjacent pairs are learned at its end. */
     private val compWords = ArrayList<String>()
 
-    private class LastCommit(val ts: Long, val text: String, val undo: UserHistory.Undo, var dictWord: Pair<String, String>?)
-    private var lastCommit: LastCommit? = null
-    private var corrWithin = 0      // chars of the last commit deleted right after it
-    private var corrBeyond = 0      // chars deleted further back
-    private var corrUndone = false
+    /** (5) Which commits the user deletes or types again: what they taught is taken back. */
+    private val corrections = CorrectionTracker(object : CorrectionTracker.Sink {
+        override fun revert(c: CorrectionTracker.Commit) {
+            val conv = Engine.converter ?: return
+            conv.history.revert(c.undo)
+            c.dictWord?.let { (r, s) ->
+                if (conv.userDict.remove(r, s)) {
+                    val text = conv.userDict.serialize()
+                    io.execute { UserDictStore.save(applicationContext, text) }
+                }
+            }
+            historyDirty = true
+        }
+
+        override fun deleted(c: CorrectionTracker.Commit, deletedBefore: Int, commitsInRun: Int) {
+            if (privateField || !Prefs.loggingEnabled(this@FlickIMEService)) return
+            val ev = JSONObject()
+                .put("type", "correction")
+                .put("ts", System.currentTimeMillis())
+                .put("ref", c.ts)
+                .put("committed", c.text)
+                .put("deleted", c.text.takeLast(c.deleted))
+                .put("deleted_before", deletedBefore)
+                .put("unlearned", c.reverted)
+                .put("run", commitsInRun)
+                .put("app", currentInputEditorInfo?.packageName ?: "")
+            io.execute { log.append(ev) }
+        }
+
+        override fun retyped(old: CorrectionTracker.Commit, by: CorrectionTracker.Commit) {
+            if (privateField || !Prefs.loggingEnabled(this@FlickIMEService)) return
+            val ev = JSONObject()
+                .put("type", "retype")
+                .put("ts", System.currentTimeMillis())
+                .put("ref", old.ts)
+                .put("committed", old.text)
+                .put("reading", old.reading)
+                .put("retyped", by.text)
+                .put("retyped_reading", by.reading)
+                .put("unlearned", true)
+                .put("app", currentInputEditorInfo?.packageName ?: "")
+            io.execute { log.append(ev) }
+        }
+    })
+
+    /** The editor's text on both sides of the cursor (to see whether an earlier commit is still there). */
+    private fun textAroundCursor(): String {
+        val ic = currentInputConnection ?: return ""
+        return ic.getTextBeforeCursor(80, 0)?.toString().orEmpty() + "\u0000" + ic.getTextAfterCursor(80, 0)?.toString().orEmpty()
+    }
 
     /** Applies what a commit teaches; returns the undo record. */
     private fun learnFrom(c: Candidate, consumedReading: String, rank: Int): UserHistory.Undo {
@@ -237,50 +283,11 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         compWords.clear()
     }
 
-    /** (5) Called on ⌫ with nothing being composed: is this deleting what was just committed? */
+    /** (5) Called on ⌫ with nothing being composed, before the key is sent. */
     private fun trackCorrection() {
-        val lc = lastCommit ?: return
-        val ic = currentInputConnection ?: return
-        if (corrWithin < lc.text.length) {
-            val remaining = lc.text.substring(0, lc.text.length - corrWithin)
-            if (ic.getTextBeforeCursor(remaining.length, 0)?.toString() != remaining) { finishCorrection(); return }
-            val unit = if (remaining.length >= 2 && Character.isLowSurrogate(remaining.last())) 2 else 1
-            corrWithin += unit
-        } else corrBeyond++
-        // most of it was wrong: forget what this commit taught
-        if (!corrUndone && corrWithin * 2 >= lc.text.length) {
-            corrUndone = true
-            Engine.converter?.let { conv ->
-                conv.history.revert(lc.undo)
-                lc.dictWord?.let { (r, s) ->
-                    if (conv.userDict.remove(r, s)) {
-                        val text = conv.userDict.serialize()
-                        io.execute { UserDictStore.save(applicationContext, text) }
-                    }
-                }
-                historyDirty = true
-            }
-        }
-    }
-
-    /** Ends correction tracking for the last commit, logging what was deleted (if anything). */
-    private fun finishCorrection() {
-        val lc = lastCommit ?: return
-        lastCommit = null
-        if (corrWithin == 0 && corrBeyond == 0) return
-        if (!privateField && Prefs.loggingEnabled(this)) {
-            val ev = JSONObject()
-                .put("type", "correction")
-                .put("ts", System.currentTimeMillis())
-                .put("ref", lc.ts)
-                .put("committed", lc.text)
-                .put("deleted", lc.text.takeLast(corrWithin))
-                .put("deleted_before", corrBeyond)
-                .put("unlearned", corrUndone)
-                .put("app", currentInputEditorInfo?.packageName ?: "")
-            io.execute { log.append(ev) }
-        }
-        corrWithin = 0; corrBeyond = 0; corrUndone = false
+        val n = corrections.tailLength
+        val before = if (n > 0) currentInputConnection?.getTextBeforeCursor(n, 0)?.toString().orEmpty() else ""
+        corrections.backspace(before)
     }
 
     // English word being typed key by key; unknown words get learned for glide typing
@@ -1267,7 +1274,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         notice(null); endCandidateDrag()
         super.onFinishInputView(finishingInput)
         if (reading.isNotEmpty()) commitKana()
-        finishCorrection()
+        corrections.finish()
         compWords.clear()
         finishTypedWord()
         saveHistory()
@@ -1370,11 +1377,12 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
     override fun onText(text: String) {
         notice(null)
         endGlide()
-        finishCorrection()
+        corrections.endRun()
         if (cursorLeftComposition()) dropComposition()
         if (mode == Mode.ALPHA) trackTyped(text)
         if (mode != Mode.KANA) {
             currentInputConnection?.commitText(text, 1)
+            corrections.typed(text)
             return
         }
         if (selected >= 0) commitCandidate(selected)
@@ -1407,6 +1415,8 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
             return
         }
         endGlide()
+        // anything but ⌫ ends a run of deletions (what it took back is decided before the next conversion)
+        if (action != Action.Backspace && action != Action.Shift) corrections.endRun()
         // the user moved the cursor away and the editor dropped our composing region without telling us
         if (cursorLeftComposition()) dropComposition()
         if (action == Action.Backspace && typedWord.isNotEmpty()) { typedWord.deleteCharAt(typedWord.length - 1); if (mode == Mode.ALPHA) main.post { suggestTyping() } }
@@ -1424,6 +1434,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
                             val before = ic.getTextBeforeCursor(2, 0)?.toString().orEmpty()
                             if (before.isNotEmpty()) {
                                 val w = if (before.length == 2 && Character.isSurrogatePair(before[0], before[1])) 2 else 1
+                                trackCorrection()   // 院進学|して → 院進|して takes back part of a commit
                                 ic.deleteSurroundingText(w, 0)
                                 if (composeStart >= w) composeStart -= w   // the composition moved left with it
                             }
@@ -1444,7 +1455,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
                     showComposing(); renderCandidates()
                 }
                 reading.isNotEmpty() -> Unit
-                else -> ic.commitText(" ", 1)
+                else -> { ic.commitText(" ", 1); corrections.typed(" ") }
             }
             Action.Enter -> when {
                 selected >= 0 -> commitCandidate(selected)
@@ -1453,8 +1464,9 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
                     val ei = currentInputEditorInfo
                     val act = ei?.imeOptions?.and(EditorInfo.IME_MASK_ACTION) ?: EditorInfo.IME_ACTION_NONE
                     val noEnter = (ei?.imeOptions ?: 0) and EditorInfo.IME_FLAG_NO_ENTER_ACTION != 0
-                    if (!noEnter && act != EditorInfo.IME_ACTION_NONE && act != EditorInfo.IME_ACTION_UNSPECIFIED) ic.performEditorAction(act)
-                    else sendKey(KeyEvent.KEYCODE_ENTER)
+                    // sent / searched: the next text is a new message, not a correction of this one
+                    if (!noEnter && act != EditorInfo.IME_ACTION_NONE && act != EditorInfo.IME_ACTION_UNSPECIFIED) { corrections.finish(); ic.performEditorAction(act) }
+                    else { sendKey(KeyEvent.KEYCODE_ENTER); corrections.typed("\n") }
                 }
             }
             // like Gboard: ◀▶ set where the first segment ends (the cursor inside the composition moves by tapping)
@@ -1739,15 +1751,19 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         val ic = currentInputConnection ?: return
         val full = reading.toString()
         val consumedReading = full.substring(0, c.consumed)
-        finishCorrection()
+        corrections.endRun()
         val before = ic.getTextBeforeCursor(40, 0)?.toString().orEmpty()
         ic.commitText(c.surface, 1)
         trackCompound(full, c)
         val ts = System.currentTimeMillis()
 
-        if (!privateField) {
+        var entry: CorrectionTracker.Commit? = null
+        if (privateField) corrections.typed(c.surface)
+        else {
             val undo = learnFrom(c, consumedReading, rank)
-            lastCommit = LastCommit(ts, c.surface, undo, null)
+            // learned under the predicted word's own reading, so that is what a retyped reading is compared with
+            val learnedReading = if (c.kind == Candidate.Kind.PREDICTION && c.fullReading != null) c.fullReading else consumedReading
+            entry = CorrectionTracker.Commit(learnedReading, c.surface, undo, ts)
             if (Prefs.loggingEnabled(this)) {
                 val top = candidates.firstOrNull { it.consumed == c.consumed }?.surface
                 val ev = JSONObject()
@@ -1768,6 +1784,8 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
                 c.fullReading?.let { ev.put("predicted_reading", it) }
                 io.execute { log.append(ev) }
             }
+            // after the commit's own log line: a "retype" line may point back at an earlier one
+            corrections.committed(entry) { textAroundCursor() }
         }
 
         badReport?.committed?.append(c.surface)
@@ -1779,8 +1797,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         keyboard.composing = reading.isNotEmpty()
         if (reading.isEmpty()) {
             val added = finishCompound()
-            val lc = lastCommit
-            if (lc != null && !privateField) { lc.dictWord = added; learnPairs(lc.undo) } else compWords.clear()
+            if (entry != null) { entry.dictWord = added; learnPairs(entry.undo) } else compWords.clear()
         }
         if (reading.isNotEmpty()) refresh() else { candidates = emptyList(); seq++; renderCandidates() }
     }

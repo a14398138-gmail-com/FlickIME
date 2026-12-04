@@ -37,7 +37,8 @@ class UserHistory {
         private set
 
     class Undo {
-        internal val steps = ArrayList<Triple<HashMap<String, Int>, String, Int?>>()
+        internal class Step(val m: HashMap<String, Int>, val k: String, val before: Int, val after: Int)
+        internal val steps = ArrayList<Step>()
         val isEmpty get() = steps.isEmpty()
     }
 
@@ -45,7 +46,7 @@ class UserHistory {
     private fun ok(vararg s: String) = s.all { it.isNotEmpty() && '\t' !in it && '\n' !in it }
 
     private fun set(m: HashMap<String, Int>, k: String, v: Int, undo: Undo?) {
-        undo?.steps?.add(Triple(m, k, m[k]))
+        undo?.steps?.add(Undo.Step(m, k, m[k] ?: 0, maxOf(v, 0)))
         if (v <= 0) m.remove(k) else m[k] = v
         version++
     }
@@ -111,8 +112,15 @@ class UserHistory {
         set(pairs, k, (pairs[k] ?: 0) + 1, undo)
     }
 
+    /**
+     * Takes back what [undo] recorded. Applied as differences, not by restoring old values, so what later
+     * commits taught stays when an earlier commit is taken back afterwards (a word typed again later).
+     */
     @Synchronized fun revert(undo: Undo) {
-        for ((m, k, old) in undo.steps.asReversed()) if (old == null) m.remove(k) else m[k] = old
+        for (s in undo.steps.asReversed()) {
+            val v = (s.m[s.k] ?: 0) - (s.after - s.before)
+            if (v <= 0) s.m.remove(s.k) else s.m[s.k] = v
+        }
         undo.steps.clear()
         version++
     }
