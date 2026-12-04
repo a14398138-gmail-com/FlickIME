@@ -598,7 +598,31 @@ class Converter(
         val preds = predictions(reading, context)
         // other whole-sentence readings when the reading spans several words: zenz's top five in all
         // (GLM loop of 11/29; with N-best 24: test one 98.0 -> 98.3, miss 1.1 -> 0.5)
-        fun addAltSentences() { if (path.size >= 2) ranked.drop(1).filter { it !== lead }.take(4).forEach { add(Candidate(it.surface, n, Candidate.Kind.SENTENCE, it.segments)) } }
+        // an alternative that only re-spells one-kana pieces of a sentence already shown (a particle / auxiliary
+        // turned into a single kanji or katakana) is n-gram noise: it is skipped so the slots go to real variants
+        fun trivialVariant(a: List<Pair<Int, String>>, b: List<Pair<Int, String>>): Boolean {
+            if (a.size != b.size) return false
+            var diff = false
+            for (i in a.indices) {
+                if (a[i].first != b[i].first) return false
+                if (a[i].second != b[i].second) { if (a[i].first != 1) return false; diff = true }
+            }
+            return diff
+        }
+        val deferredAlts = ArrayList<Candidate>()
+        fun addAltSentences() {
+            if (path.size < 2) return
+            val shown = ArrayList<List<Pair<Int, String>>>().apply { add(path) }
+            var k = 0
+            for (r in ranked.drop(1)) {
+                if (k >= 4) break
+                if (r === lead) continue
+                val seg = r.segments
+                if (altSkip && shown.any { trivialVariant(it, seg) }) { deferredAlts.add(Candidate(r.surface, n, Candidate.Kind.SENTENCE, seg)); continue }
+                shown.add(seg); k++
+                add(Candidate(r.surface, n, Candidate.Kind.SENTENCE, seg))
+            }
+        }
         // nothing converts the reading (ありが, よろし): a word still being typed, so its two best completions
         // come right after it; otherwise the reading is fully spelled and exact conversions come first
         if (top.surface == reading || top.surface == Kana.toKatakana(reading)) preds.take(2).forEach { add(it) }
@@ -646,6 +670,7 @@ class Converter(
             english[r]?.forEach { add(Candidate(it, l, Candidate.Kind.ENGLISH)) }
             if (idx == 0) symbols[r]?.take(8)?.forEach { add(Candidate(it, l, Candidate.Kind.SYMBOL)) }
         }
+        deferredAlts.forEach { add(it) }
         return reorder(out.values.toList(), reading)
     }
 
@@ -684,6 +709,7 @@ class Converter(
     }
 
     var predictionsFirst = true
+    var altSkip = true
     var slipFixes = true
     // particle / auxiliary endings (聞いた → 聞いたけど): off at the author's request
     var phrasePredictions = false
