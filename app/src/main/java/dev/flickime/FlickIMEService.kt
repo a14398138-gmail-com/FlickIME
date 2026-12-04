@@ -34,87 +34,6 @@ import java.io.FileInputStream
 import java.nio.channels.FileChannel
 import java.util.concurrent.Executors
 
-/** Loads the dictionary once per process. */
-object Engine {
-    @Volatile var converter: Converter? = null
-    @Volatile private var zenzTried = false
-
-    /** A zenz model the user imported (e.g. one fine-tuned on their own posts); used instead of the bundled one. */
-    fun customZenz(c: Context) = java.io.File(c.filesDir, "zenz-custom.gguf")
-
-    /** Swaps the loaded model after an import / reset (slow; call off the main thread). */
-    @Synchronized fun reloadZenz(c: Context) {
-        val old = converter?.zenz
-        converter?.zenz = null
-        old?.close()
-        zenzTried = false
-        loadZenz(c)
-    }
-
-    /** Loads zenz into the converter (slow; call off the main thread). */
-    @Synchronized fun loadZenz(c: Context) {
-        if (zenzTried) return
-        zenzTried = true
-        runCatching {
-            System.loadLibrary("zenzjni")
-            val custom = customZenz(c)
-            if (custom.length() > 0) {
-                dev.flickime.engine.Zenz.v2Prompt = false // imported models are v3 fine-tunes
-                get(c).zenzGenerate = true
-                val threads = Runtime.getRuntime().availableProcessors().coerceIn(1, 4)
-                dev.flickime.engine.Zenz.load(custom.path, threads)?.let { z -> get(c).zenz = z; return }
-                android.util.Log.e("FlickIME", "imported zenz did not load; using the bundled one")
-            }
-            // llama.cpp needs a real file: copy the model out of the APK once.
-            // zenz-medium.gguf (zenz-v2.5-medium, v2 prompt) when the build has it, else zenz.gguf (v3.1-small)
-            val medium = runCatching { c.assets.openFd("zenz-medium.gguf").use { true } }.getOrDefault(false)
-            val asset = if (medium) "zenz-medium.gguf" else "zenz.gguf"
-            val f = java.io.File(c.filesDir, if (medium) "zenz-v2.5-medium.gguf" else "zenz-small.gguf")
-            // drop copies of other / older models
-            for (old in listOf("zenz-v3.1-small.gguf", if (medium) "zenz-small.gguf" else "zenz-v2.5-medium.gguf")) java.io.File(c.filesDir, old).delete()
-            val size = c.assets.openFd(asset).use { it.length }
-            if (!f.exists() || f.length() != size) {
-                val tmp = java.io.File(c.filesDir, "zenz.tmp")
-                c.assets.open(asset).use { i -> tmp.outputStream().use { o -> i.copyTo(o, 1 shl 16) } }
-                tmp.renameTo(f)
-            }
-            dev.flickime.engine.Zenz.v2Prompt = medium
-            // zenz's own greedy conversion joins the candidates (AJIMEE-Bench: 80.5% -> 87.5% with small v3.2)
-            get(c).zenzGenerate = true
-            val threads = Runtime.getRuntime().availableProcessors().coerceIn(1, 4)
-            dev.flickime.engine.Zenz.load(f.path, threads)?.let { z -> get(c).zenz = z }
-        }.onFailure { android.util.Log.e("FlickIME", "zenz unavailable", it) }
-    }
-    @Volatile private var glide: GlideDecoder? = null
-
-    fun glide(c: Context): GlideDecoder = glide ?: synchronized(this) {
-        glide ?: GlideDecoder(c.assets.open("en_words.txt").bufferedReader().readLines().filter { it.isNotBlank() }).also { g ->
-            UserWordsStore.load(c).forEach { g.addUserWord(it) }
-            g.load(GlideStore.load(c))
-            glide = g
-        }
-    }
-    private val lock = Any()
-
-    fun get(c: Context): Converter = converter ?: synchronized(lock) {
-        converter ?: run {
-            fun map(name: String) = c.assets.openFd(name).use { fd ->
-                FileInputStream(fd.fileDescriptor).channel.map(FileChannel.MapMode.READ_ONLY, fd.startOffset, fd.length)
-            }
-            fun table(name: String) = Kana.parseTable(c.assets.open(name).bufferedReader().readText())
-            val conn = map("conn.bin").also { it.load() }
-            val lm = runCatching { LanguageModel(map("lm.bin")) }.getOrNull()
-            val predictIds = runCatching { c.assets.open("predict_ids.txt").bufferedReader().readText().trim().split(' ').map { it.toInt() }.toSet() }.getOrNull()
-            Converter(Dictionary(map("dict.bin"), conn), table("en.tsv"), table("symbols.tsv"), lm = lm, predictIds = predictIds).also {
-                it.singleKanji = runCatching { dev.flickime.engine.singleKanjiTable(c.assets.open("single_kanji.tsv").bufferedReader().readText()) }.getOrDefault(emptyMap())
-                it.history.load(HistoryStore.load(c))
-                it.userDict.load(UserDictStore.load(c))
-                converter = it
-            }
-        }
-    }
-}
-
 class FlickIMEService : InputMethodService(), KeyboardView.Listener {
     /** Conversion only (candidates, zenz). */
     private val worker = Executors.newSingleThreadExecutor()
@@ -144,279 +63,57 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
     /** Which ranking produced the shown candidates (logged with each commit). */
     private var candidatesEngine = "ngram"
     private var privateField = false
-    private var historyDirty = false
 
-    // glide typing state: the last glided word can be swapped for another candidate
-    private var glideMode = false
-    private var glidePrefix = ""
-    private var glideCommitted = ""
-
-    // A word assembled from several partial commits of one reading (e.g. 思想史 + 学).
-    // If the result was not among the candidates, it is added to the user dictionary.
-    private var compReading: String? = null
-    private val compSurface = StringBuilder()
-    private var compSegments = 0
-    private var compOffered: Set<String> = emptySet()
-    private var compAllWords = true
-
-    private fun resetCompound() {
-        compReading = null; compSurface.setLength(0); compSegments = 0; compOffered = emptySet(); compAllWords = true
-    }
-
-    private fun trackCompound(full: String, c: Candidate) {
-        if (compReading == null) {
-            compReading = full
-            compOffered = candidates.filter { it.consumed == full.length }.map { it.surface }.toSet()
-        }
-        compSurface.append(c.surface)
-        compSegments++
-        // plain kana or whole-sentence picks are not "words the user built"
-        if (c.kind == Candidate.Kind.KANA || c.kind == Candidate.Kind.SENTENCE) compAllWords = false
-    }
-
-    private fun finishCompound(): Pair<String, String>? {
-        val r = compReading; val s = compSurface.toString(); val n = compSegments; val words = compAllWords
-        resetCompound()
-        if (r == null || n < 2 || !words || privateField || s in compOffered) return null
-        if (r.length > 12 || s.length > 16 || s == r) return null
-        val conv = Engine.converter ?: return null
-        if (conv.userDict.add(r, s)) {
-            val text = conv.userDict.serialize()
-            io.execute { UserDictStore.save(applicationContext, text) }
-            return r to s
-        }
-        return null
-    }
-
-    // ---- learning from commits, and taking it back when the user corrects right away ----
-
-    /** Words committed so far in the current composition; adjacent pairs are learned at its end. */
-    private val compWords = ArrayList<String>()
-
-    /** (5) Which commits the user deletes or types again: what they taught is taken back. */
-    private val corrections = CorrectionTracker(object : CorrectionTracker.Sink {
-        override fun revert(c: CorrectionTracker.Commit) {
-            val conv = Engine.converter ?: return
-            conv.history.revert(c.undo)
-            c.dictWord?.let { (r, s) ->
-                if (conv.userDict.remove(r, s)) {
-                    val text = conv.userDict.serialize()
-                    io.execute { UserDictStore.save(applicationContext, text) }
-                }
-            }
-            historyDirty = true
-        }
-
-        override fun deleted(c: CorrectionTracker.Commit, deletedBefore: Int, commitsInRun: Int) {
-            if (privateField || !Prefs.loggingEnabled(this@FlickIMEService)) return
-            val ev = JSONObject()
-                .put("type", "correction")
-                .put("ts", System.currentTimeMillis())
-                .put("ref", c.ts)
-                .put("committed", c.text)
-                .put("deleted", c.text.takeLast(c.deleted))
-                .put("deleted_before", deletedBefore)
-                .put("unlearned", c.reverted)
-                .put("run", commitsInRun)
-                .put("app", currentInputEditorInfo?.packageName ?: "")
-            io.execute { log.append(ev) }
-        }
-
-        override fun retyped(old: CorrectionTracker.Commit, by: CorrectionTracker.Commit) {
-            if (privateField || !Prefs.loggingEnabled(this@FlickIMEService)) return
-            val ev = JSONObject()
-                .put("type", "retype")
-                .put("ts", System.currentTimeMillis())
-                .put("ref", old.ts)
-                .put("committed", old.text)
-                .put("reading", old.reading)
-                .put("retyped", by.text)
-                .put("retyped_reading", by.reading)
-                .put("unlearned", true)
-                .put("app", currentInputEditorInfo?.packageName ?: "")
-            io.execute { log.append(ev) }
-        }
+    /** Learning from commits and taking it back (CommitLearner). */
+    private val learner = CommitLearner(object : CommitLearner.Host {
+        override val context: Context get() = applicationContext
+        override val io get() = this@FlickIMEService.io
+        override val inputConnection get() = currentInputConnection
+        override val isPrivate get() = privateField
+        override val appPackage get() = currentInputEditorInfo?.packageName ?: ""
+        override fun log(ev: JSONObject) { io.execute { this@FlickIMEService.log.append(ev) } }
     })
 
-    /** The editor's text on both sides of the cursor (to see whether an earlier commit is still there). */
-    private fun textAroundCursor(): String {
-        val ic = currentInputConnection ?: return ""
-        return ic.getTextBeforeCursor(80, 0)?.toString().orEmpty() + "\u0000" + ic.getTextAfterCursor(80, 0)?.toString().orEmpty()
-    }
-
-    /** Applies what a commit teaches; returns the undo record. */
-    private fun learnFrom(c: Candidate, consumedReading: String, rank: Int): UserHistory.Undo {
-        val undo = UserHistory.Undo()
-        val conv = Engine.converter ?: return undo
-        val h = conv.history
-        val segs = c.segments
-        when {
-            // (1) a whole sentence: learn every word in it, lightly
-            c.kind == Candidate.Kind.SENTENCE && segs != null && segs.size >= 2 -> {
-                var off = 0
-                for ((len, surf) in segs) {
-                    if (off + len > consumedReading.length) break
-                    h.learn(consumedReading.substring(off, off + len), surf, weight = 1, undo = undo)
-                    off += len
-                }
-                if (consumedReading.length <= 10) h.learn(consumedReading, c.surface, undo = undo)
-            }
-            // a prediction is learned under the word's own reading (ありが → ありがとう learns ありがとう)
-            c.kind == Candidate.Kind.PREDICTION && c.fullReading != null -> h.learn(c.fullReading, c.surface, undo = undo)
-            // plain kana committed with ⏎: only short ones mean "I want hiragana here"
-            rank < 0 && consumedReading.length > 6 -> Unit
-            else -> h.learn(consumedReading, c.surface, undo = undo)
+    /** The English keyboard's word suggestions and glide typing (EnglishTyping). */
+    private val english = EnglishTyping(object : EnglishTyping.Host {
+        override val context: Context get() = applicationContext
+        override val worker get() = this@FlickIMEService.worker
+        override val io get() = this@FlickIMEService.io
+        override val main get() = this@FlickIMEService.main
+        override val inputConnection get() = currentInputConnection
+        override val isPrivate get() = privateField
+        override val alphaMode get() = mode == Mode.ALPHA
+        override val composing get() = reading.isNotEmpty()
+        override val glideCaps get() = keyboard.glideCaps
+        override val candidates get() = this@FlickIMEService.candidates
+        override fun showCandidates(list: List<Candidate>, selected: Int) {
+            this@FlickIMEService.candidates = list; this@FlickIMEService.selected = selected; renderCandidates()
         }
-        // (3) a deliberate pick below the top: the top one gets a small penalty
-        if (rank >= 1 && c.kind != Candidate.Kind.PREDICTION) {
-            val top = candidates.firstOrNull { it.consumed == c.consumed }
-            if (top != null && top.surface != c.surface) h.penalize(consumedReading, top.surface, undo)
-        }
-        compWords.addAll(if (segs != null && c.kind == Candidate.Kind.SENTENCE) segs.map { it.second } else listOf(c.surface))
-        historyDirty = true
-        return undo
-    }
-
-    private fun learnPairs(undo: UserHistory.Undo) {
-        val h = Engine.converter?.history ?: return
-        for (i in 1 until compWords.size) h.learnPair(compWords[i - 1], compWords[i], undo)
-        compWords.clear()
-    }
-
-    /** (5) Called on ⌫ with nothing being composed, before the key is sent. */
-    private fun trackCorrection() {
-        val n = corrections.tailLength
-        val before = if (n > 0) currentInputConnection?.getTextBeforeCursor(n, 0)?.toString().orEmpty() else ""
-        corrections.backspace(before)
-    }
-
-    // English word being typed key by key; unknown words get learned for glide typing
-    private val typedWord = StringBuilder()
-    private var typedWordValid = false
-
-    private fun isWordChar(ch: Char) = ch in 'a'..'z' || ch in 'A'..'Z' || ch == '\''
-
-    private fun finishTypedWord() {
-        val w = typedWord.toString().trim('\'')
-        val valid = typedWordValid
-        typedWord.setLength(0); typedWordValid = false
-        if (!valid || privateField || w.length < 2 || !w.any { it.isLetter() }) return
-        val ctx = applicationContext
-        // typed words count too (the word before it, from the text in front of what was typed)
-        val beforeAll = currentInputConnection?.getTextBeforeCursor(w.length + 41, 0)?.toString().orEmpty()
-        val cut = beforeAll.lastIndexOf(w)
-        learnGlide(w, previousWord(if (cut >= 0) beforeAll.substring(0, cut) else ""), null, null)
-        worker.execute {
-            val g = runCatching { Engine.glide(ctx) }.getOrNull() ?: return@execute
-            if (!g.contains(w)) { g.addUserWord(w); io.execute { UserWordsStore.add(ctx, w) } }
-        }
-    }
-
-    private fun trackTyped(text: String) {
-        if (text.length == 1 && isWordChar(text[0])) {
-            if (typedWord.isEmpty()) {
-                // only words that start at a word boundary
-                val before = currentInputConnection?.getTextBeforeCursor(1, 0)?.toString().orEmpty()
-                typedWordValid = before.isEmpty() || !isWordChar(before[0]) && !before[0].isDigit()
-            }
-            typedWord.append(text)
-            suggestTyping()
-        } else {
-            val prev = typedWord.toString()
-            finishTypedWord()
-            if (text == " " && prev.isNotEmpty()) suggestNext(prev) else clearSuggestions()
-        }
-    }
-
-    /** Candidates in the bar are completions of the word being typed (English), not conversions. */
-    private var typeSuggest = false
-    private var suggestSeq = 0
-    /** Cursor jumps until then come from accepting a suggestion, not from the user moving the cursor. */
-    private var suggestEditUntil = 0L
-
-    /** Completions of the typed word (posted back in order; stale results are dropped). */
-    private fun suggestTyping() {
-        val w = typedWord.toString()
-        if (!typedWordValid || w.isEmpty() || privateField) { clearSuggestions(); return }
-        val prev = previousWord(currentInputConnection?.getTextBeforeCursor(w.length + 40, 0)?.toString().orEmpty().dropLast(w.length))
-        val my = ++suggestSeq
-        val caps = w.first().isUpperCase()
-        val ctx = applicationContext
-        worker.execute {
-            val list = runCatching { Engine.glide(ctx).complete(w, prev) }.getOrDefault(emptyList())
-                .map { if (caps) it.replaceFirstChar { c -> c.uppercase() } else it }
-            main.post {
-                if (my != suggestSeq || glideMode || mode != Mode.ALPHA || typedWord.toString() != w) return@post
-                showSuggestions(list)
-            }
-        }
-    }
-
-    /** After a word and a space: what this user usually writes next. */
-    private fun suggestNext(prev: String) {
-        if (privateField) return
-        val my = ++suggestSeq
-        val ctx = applicationContext
-        worker.execute {
-            val list = runCatching { Engine.glide(ctx).nextWords(prev) }.getOrDefault(emptyList())
-            main.post { if (my == suggestSeq && !glideMode && mode == Mode.ALPHA && typedWord.isEmpty()) showSuggestions(list) }
-        }
-    }
-
-    private fun showSuggestions(list: List<String>) {
-        if (list.isEmpty()) { clearSuggestions(); return }
-        typeSuggest = true
-        candidates = list.map { Candidate(it, 0, Candidate.Kind.ENGLISH) }
-        selected = -1
-        renderCandidates()
-    }
-
-    private fun clearSuggestions() {
-        suggestSeq++
-        if (!typeSuggest) return
-        typeSuggest = false
-        if (reading.isEmpty() && !glideMode) { candidates = emptyList(); selected = -1; renderCandidates() }
-    }
-
-    /** Tapped a suggestion: it replaces the word being typed, followed by a space (like Gboard). */
-    private fun acceptSuggestion(i: Int) {
-        val ic = currentInputConnection ?: return
-        val w = candidates.getOrNull(i)?.surface ?: return
-        val typed = typedWord.toString()
-        val prevForLearn = previousWord(ic.getTextBeforeCursor(typed.length + 40, 0)?.toString().orEmpty().dropLast(typed.length))
-        suggestEditUntil = android.os.SystemClock.uptimeMillis() + 400
-        ic.beginBatchEdit()
-        if (typed.isNotEmpty() && ic.getTextBeforeCursor(typed.length, 0)?.toString() == typed) ic.deleteSurroundingText(typed.length, 0)
-        ic.commitText("$w ", 1)
-        ic.endBatchEdit()
-        typedWord.setLength(0); typedWordValid = false
-        typeSuggest = false
-        learnGlide(w, prevForLearn, null, null)
-        suggestNext(w)
-    }
+        override fun sendDelete() = sendKey(KeyEvent.KEYCODE_DEL)
+    })
 
     private val dp get() = resources.displayMetrics.density
     private val night get() = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
     private lateinit var theme: Theme
 
     // ---- clipboard ----
-    private val clipboard by lazy { getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager }
-    private var clips: MutableList<ClipItem> = ArrayList()
-    private var recentClipShownUntil = 0L
+    private val clipHistory = ClipboardHistory(this, io, main) { if (::clipChip.isInitialized) { updateBarButtons(); if (clipOpen) renderClips() } }
     private lateinit var clipButton: TextView
     private lateinit var floatButton: TextView
     private lateinit var snippetButton: TextView
 
-    /**
-     * 👎 while converting: no candidate is right. The keyboard then records what the user ends up writing in
-     * its place, however they get there (a lower candidate, re-splitting, single kanji one by one, kana,
-     * pasting…), until they press ✓. That text is logged as the answer and added to the user dictionary
-     * under the reading, so it is offered next time.
-     */
-    private class BadReport(val reading: String, val context: String, val shown: List<String>, val engine: String, val start: Int) {
-        val committed = StringBuilder()   // fallback when the editor cannot show its text
-    }
-    private var badReport: BadReport? = null
+    /** 👎 reports (BadReportFlow). */
+    private val badReports = BadReportFlow(object : BadReportFlow.Host {
+        override val context: Context get() = applicationContext
+        override val io get() = this@FlickIMEService.io
+        override val inputConnection get() = currentInputConnection
+        override val isPrivate get() = privateField
+        override val appPackage get() = currentInputEditorInfo?.packageName ?: ""
+        override fun log(ev: JSONObject) { io.execute { this@FlickIMEService.log.append(ev) } }
+        override fun notice(text: String) = this@FlickIMEService.notice(text)
+        override fun updateBarButtons() = this@FlickIMEService.updateBarButtons()
+        override fun commitComposition() { if (reading.isNotEmpty()) { if (selected >= 0) commitCandidate(selected) else commitKana() } }
+    })
 
     /** Absolute position of the start of the composition (or of the cursor when idle). */
     private fun compositionStart(): Int {
@@ -427,56 +124,16 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
     }
 
     private fun onBadButton() {
-        if (badReport != null) { finishBadReport(confirmed = true); return }
+        if (badReports.active) { badReports.finish(confirmed = true); return }
         if (reading.isEmpty() || candidates.isEmpty()) return
         if (!Prefs.loggingEnabled(this)) {
             notice("設定でログをオンにすると記録できます"); return
         }
-        badReport = BadReport(reading.toString(), compositionContext, candidates.take(8).map { it.surface }, candidatesEngine, compositionStart())
+        badReports.start(reading.toString(), compositionContext, candidates.take(8).map { it.surface }, candidatesEngine, compositionStart())
         updateBarButtons()
         notice("正しい形で入力して、最後に✓を押してください")
     }
 
-    /** ✓ (or leaving the field): log what is now written where the composition was. */
-    private fun finishBadReport(confirmed: Boolean) {
-        val br = badReport ?: return
-        badReport = null
-        updateBarButtons()
-        if (privateField) return
-        var answer: String? = null
-        if (confirmed) {
-            if (reading.isNotEmpty()) { if (selected >= 0) commitCandidate(selected) else commitKana() }
-            val ic = currentInputConnection
-            val et = ic?.getExtractedText(android.view.inputmethod.ExtractedTextRequest(), 0)
-            if (et != null && br.start >= 0 && et.selectionStart >= 0) {
-                val end = et.startOffset + et.selectionStart
-                val text = et.text?.toString()
-                val a = br.start - et.startOffset; val b = end - et.startOffset
-                if (text != null && a in 0..b && b <= text.length && b - a in 1..64) answer = text.substring(a, b)
-            }
-            if (answer == null && br.committed.isNotEmpty()) answer = br.committed.toString()
-        }
-        val ev = JSONObject()
-            .put("type", "bad")
-            .put("ts", System.currentTimeMillis())
-            .put("version", BuildConfig.VERSION_NAME)
-            .put("engine", br.engine)
-            .put("reading", br.reading)
-            .put("context_before", br.context)
-            .put("shown", org.json.JSONArray(br.shown))
-            .put("answer", answer ?: JSONObject.NULL)
-            .put("app", currentInputEditorInfo?.packageName ?: "")
-        io.execute { log.append(ev) }
-        val conv = Engine.converter
-        val a = answer?.trim()
-        if (conv != null && a != null && a.isNotEmpty() && a != br.reading && br.reading.length <= 16 && a.length <= 32 && '\n' !in a) {
-            if (conv.userDict.add(br.reading, a)) {
-                val text = conv.userDict.serialize()
-                io.execute { UserDictStore.save(applicationContext, text) }
-            }
-            notice("「${br.reading}」→「$a」を記録して辞書に登録しました")
-        } else if (confirmed) notice(if (a.isNullOrEmpty()) "入力が見つからなかったので、候補だけ記録しました" else "記録しました")
-    }
     private lateinit var snippetPanel: ScrollView
     private lateinit var snippetList: LinearLayout
     private var snippetOpen = false
@@ -527,26 +184,6 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         emojiPanel.visibility = if (on) View.VISIBLE else View.GONE
         keyboard.visibility = if (on || expanded || clipOpen) View.INVISIBLE else View.VISIBLE
     }
-    private var clipGeneration = ClipStore.generation
-
-    private val clipListener = android.content.ClipboardManager.OnPrimaryClipChangedListener { onClipChanged() }
-
-    private fun onClipChanged() {
-        val clip = runCatching { clipboard.primaryClip }.getOrNull() ?: return
-        // passwords copied from password managers are flagged sensitive: never keep them
-        if (Build.VERSION.SDK_INT >= 24 &&
-            clip.description?.extras?.getBoolean("android.content.extra.IS_SENSITIVE") == true) return
-        val text = (0 until clip.itemCount).joinToString("\n") { clip.getItemAt(it).coerceToText(this).toString() }.trim()
-        // long copies are kept too (up to ~100k characters; the panel shows only the start)
-        if (text.isEmpty() || text.length > 100_000) return
-        if (clipGeneration != ClipStore.generation) { clipGeneration = ClipStore.generation; clips.clear() }
-        ClipStore.add(clips, text)
-        recentClipShownUntil = System.currentTimeMillis() + 60_000
-        val snapshot = clips.toList()
-        io.execute { ClipStore.save(applicationContext, snapshot) }
-        if (::clipChip.isInitialized) { updateBarButtons(); if (clipOpen) renderClips() }
-    }
-
     private fun updateBarButtons() {
         val idle = candidates.isEmpty() && reading.isEmpty()
         clipButton.visibility = if (idle) View.VISIBLE else View.GONE
@@ -556,33 +193,18 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         if (::keyboard.isInitialized) {
             // the ⚙ key: 👎 while converting (log on), ✓ while a report is open
             keyboard.reportKey = Prefs.loggingEnabled(this)
-            keyboard.reporting = badReport != null
+            keyboard.reporting = badReports.active
         }
-        val recent = clips.firstOrNull()
-        val showChip = idle && recent != null && System.currentTimeMillis() < recentClipShownUntil
+        val recent = clipHistory.recent()
+        val showChip = idle && recent != null
         clipChip.visibility = if (showChip) View.VISIBLE else View.GONE
         if (showChip) clipChip.text = "📋 " + recent!!.text.replace('\n', ' ').take(30)
     }
 
     private fun pasteClip(stored: String) {
         if (reading.isNotEmpty()) commitKana()
-        // the system clipboard's own copy when it is the same clip (never shorter than ours)
-        val sys = runCatching {
-            clipboard.primaryClip?.let { c -> (0 until c.itemCount).joinToString("\n") { c.getItemAt(it).coerceToText(this).toString() }.trim() }
-        }.getOrNull()
-        val text = if (sys != null && sys.length >= stored.length && sys.startsWith(stored.take(40))) sys else stored
         val ic = currentInputConnection ?: return
-        // long text in pieces: some editors (web pages) drop the rest of one very long commit
-        ic.beginBatchEdit()
-        var i = 0
-        while (i < text.length) {
-            var j = minOf(text.length, i + 1000)
-            if (j < text.length && Character.isHighSurrogate(text[j - 1])) j--
-            ic.commitText(text.substring(i, j), 1)
-            i = j
-        }
-        ic.endBatchEdit()
-        recentClipShownUntil = 0
+        clipHistory.paste(stored, ic)
         showClips(false)
         updateBarButtons()
     }
@@ -641,13 +263,13 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
     private fun renderClips() {
         clipList.removeAllViews()
         val pad = (12 * dp).toInt()
-        if (clips.isEmpty()) {
+        if (clipHistory.clips.isEmpty()) {
             clipList.addView(TextView(this).apply {
                 text = "コピーしたテキストがここに表示されます"; setTextColor(fgColor()); setPadding(pad, pad, pad, pad)
             })
             return
         }
-        val sorted = clips.sortedWith(compareByDescending<ClipItem> { it.pinned }.thenByDescending { it.time })
+        val sorted = clipHistory.clips.sortedWith(compareByDescending<ClipItem> { it.pinned }.thenByDescending { it.time })
         for (item in sorted) {
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
@@ -666,22 +288,15 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
             }
             row.addView(tv, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
             row.addView(icon(if (item.pinned) "📌" else "📍") {
-                val i = clips.indexOfFirst { it.text == item.text }
-                if (i >= 0) clips[i] = clips[i].copy(pinned = !clips[i].pinned)
-                saveClips(); renderClips()
+                clipHistory.togglePin(item.text); renderClips()
             }, LinearLayout.LayoutParams((44 * dp).toInt(), (44 * dp).toInt()))
             row.addView(icon("✕") {
-                clips.removeAll { it.text == item.text }; saveClips(); renderClips(); updateBarButtons()
+                clipHistory.remove(item.text); renderClips(); updateBarButtons()
             }, LinearLayout.LayoutParams((44 * dp).toInt(), (44 * dp).toInt()))
             clipList.addView(row, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
                 setMargins((6 * dp).toInt(), (3 * dp).toInt(), (6 * dp).toInt(), (3 * dp).toInt())
             })
         }
-    }
-
-    private fun saveClips() {
-        val snapshot = clips.toList()
-        io.execute { ClipStore.save(applicationContext, snapshot) }
     }
 
     // ---- zenz: re-rank after a short pause in typing ----
@@ -698,8 +313,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         // decode the background picture before the first show needs it
         worker.execute { runCatching { if (Prefs.glassTheme(applicationContext)) BackgroundImage.load(applicationContext) } }
         if (Prefs.zenzEnabled(this)) zenzWorker.execute { Engine.loadZenz(applicationContext) }
-        clipboard.addPrimaryClipChangedListener(clipListener)
-        io.execute { val loaded = ClipStore.load(applicationContext); main.post { clips.addAll(0, loaded.filter { l -> clips.none { it.text == l.text } }) } }
+        clipHistory.start()
         log = CommitLog(this)
         worker.execute { runCatching { Engine.get(applicationContext); dev.flickime.engine.JaNumbers.small.size; Engine.glide(applicationContext) } }
     }
@@ -879,7 +493,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         val bar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         candRow = BarRows(this).apply { rows = barRows() }
         candScroll = SwipeHorizontalScrollView(this).apply {
-            suppress = { dragging != null }
+            suppress = { bin.dragging != null }
             // several rows wrap at the bar's width instead of scrolling
             isFillViewport = candRow.rows > 1
             isHorizontalScrollBarEnabled = false
@@ -919,7 +533,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
             setPadding((10 * dp).toInt(), 0, (10 * dp).toInt(), 0)
             setBackgroundColor(theme.selectedBg)
             visibility = View.GONE
-            setOnClickListener { clips.firstOrNull()?.let { pasteClip(it.text) } }
+            setOnClickListener { clipHistory.clips.firstOrNull()?.let { pasteClip(it.text) } }
         }
         bar.addView(clipChip, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f).apply {
             setMargins(0, (6 * dp).toInt(), (6 * dp).toInt(), (6 * dp).toInt())
@@ -970,7 +584,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         flow = FlowLayout(this).apply { rowHeight = (48 * dp).toInt() }
         if (theme.glass) flow.setBackgroundColor(Color.argb(if (night) 60 else 90, 255, 255, 255))
         panel = SwipeScrollView(this).apply {
-            suppress = { dragging != null }
+            suppress = { bin.dragging != null }
             addView(flow)
             visibility = View.GONE
             // pulling down while already at the top closes the panel; otherwise it just scrolls
@@ -994,22 +608,8 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         body.addView(emojiPanel, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, (4 * 58 * dp).toInt()))
         emojiOpen = false
         root.addView(body)
-        bodyFrame = body
         // Gboard-style removal: long-press a candidate, drag it onto the bin
-        trashView = TextView(this).apply {
-            text = "🗑\nここで離すと削除"; gravity = Gravity.CENTER
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f); setTextColor(fgColor())
-            visibility = View.GONE; elevation = 8 * dp
-        }
-        body.addView(trashView, FrameLayout.LayoutParams((150 * dp).toInt(), (80 * dp).toInt(), Gravity.CENTER_HORIZONTAL or Gravity.TOP).apply { topMargin = (14 * dp).toInt() })
-        dragChip = TextView(this).apply {
-            gravity = Gravity.CENTER; isSingleLine = true
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f); setTextColor(fgColor())
-            setPadding((14 * dp).toInt(), (8 * dp).toInt(), (14 * dp).toInt(), (8 * dp).toInt())
-            background = android.graphics.drawable.GradientDrawable().apply { cornerRadius = 10 * dp; setColor(theme.selectedBg) }
-            visibility = View.GONE; elevation = 12 * dp
-        }
-        body.addView(dragChip, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT))
+        bin.attach(this, body, theme, fgColor())
         // Android 15 draws the IME edge-to-edge: keep keys above the navigation bar
         // (the strip with the system ∨ / 🌐 buttons), the way Gboard does.
         root.setOnApplyWindowInsetsListener { _, insets -> applyNavInset(insets); insets }
@@ -1052,72 +652,21 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         setOnClickListener { expand(false); commitCandidate(i) }
         // bar views are reused between keystrokes: look the candidate up by position at press time
         setOnLongClickListener { v -> candidates.getOrNull(i)?.let { startCandidateDrag(it, v) }; true }
-        setOnTouchListener { _, e -> dragging != null && onCandidateDrag(e) }
+        setOnTouchListener { _, e -> bin.dragging != null && bin.onTouch(e) }
     }
 
     // ---- drag a candidate to the bin ----
-    private var bodyFrame: FrameLayout? = null
-    private lateinit var trashView: TextView
-    private lateinit var dragChip: TextView
-    private var dragging: Candidate? = null
-    private var overTrash = false
-
-    private fun trashBg(hot: Boolean) = android.graphics.drawable.GradientDrawable().apply {
-        cornerRadius = 16 * dp
-        setColor(if (hot) Color.argb(230, 220, 60, 60) else Color.argb(200, Color.red(theme.selectedBg), Color.green(theme.selectedBg), Color.blue(theme.selectedBg)))
-        setStroke((2 * dp).toInt(), if (hot) Color.WHITE else Color.argb(120, Color.red(theme.text), Color.green(theme.text), Color.blue(theme.text)))
-    }
+    private val bin = CandidateBin { removeCandidate(it) }
 
     private fun startCandidateDrag(c: Candidate, v: View) {
-        if (glideMode || bodyFrame == null) return
+        if (english.glideMode || !bin.attached) return
         val conv = Engine.converter
         val r = c.fullReading ?: reading.substring(0, c.consumed.coerceAtMost(reading.length))
-        val removable = typeSuggest || c.kind == Candidate.Kind.PREDICTION ||
+        val removable = english.typeSuggest || c.kind == Candidate.Kind.PREDICTION ||
             conv != null && (conv.history.count(r, c.surface) > 0 || conv.userDict.lookup(r).any { it.surface == c.surface })
         v.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
         if (!removable) { notice("「${c.surface}」は普通の変換候補なので消せません（消せるのは予測と学習した語）"); return }
-        v.parent?.requestDisallowInterceptTouchEvent(true)
-        dragging = c; overTrash = false
-        dragChip.text = c.surface; dragChip.visibility = View.VISIBLE
-        trashView.background = trashBg(false); trashView.visibility = View.VISIBLE
-        // the chip starts where the candidate is
-        val loc = IntArray(2); v.getLocationOnScreen(loc)
-        moveChip(loc[0] + v.width / 2f, loc[1] + v.height / 2f)
-    }
-
-    private fun moveChip(rawX: Float, rawY: Float) {
-        val body = bodyFrame ?: return
-        val bl = IntArray(2); body.getLocationOnScreen(bl)
-        dragChip.translationX = rawX - bl[0] - dragChip.width / 2f
-        dragChip.translationY = rawY - bl[1] - dragChip.height / 2f - 24 * dp // above the finger
-        val tl = IntArray(2); trashView.getLocationOnScreen(tl)
-        val m = 16 * dp
-        val hot = rawX >= tl[0] - m && rawX <= tl[0] + trashView.width + m && rawY >= tl[1] - m && rawY <= tl[1] + trashView.height + m
-        if (hot != overTrash) {
-            overTrash = hot
-            trashView.background = trashBg(hot)
-            trashView.animate().scaleX(if (hot) 1.12f else 1f).scaleY(if (hot) 1.12f else 1f).setDuration(90).start()
-            if (hot) trashView.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
-        }
-    }
-
-    private fun onCandidateDrag(e: MotionEvent): Boolean {
-        val c = dragging ?: return false
-        when (e.actionMasked) {
-            MotionEvent.ACTION_MOVE -> moveChip(e.rawX, e.rawY)
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                val drop = e.actionMasked == MotionEvent.ACTION_UP && overTrash
-                endCandidateDrag()
-                if (drop) removeCandidate(c)
-            }
-        }
-        return true
-    }
-
-    private fun endCandidateDrag() {
-        dragging = null; overTrash = false
-        if (::dragChip.isInitialized) dragChip.visibility = View.GONE
-        if (::trashView.isInitialized) { trashView.visibility = View.GONE; trashView.scaleX = 1f; trashView.scaleY = 1f }
+        bin.start(c, v)
     }
 
     private lateinit var noticeRow: LinearLayout
@@ -1144,18 +693,12 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
     }
 
     private fun removeCandidate(c: Candidate) {
-        if (glideMode) return
-        if (typeSuggest) {
+        if (english.glideMode) return
+        if (english.typeSuggest) {
             // an English suggestion while typing: not suggested again
-            val ctx = applicationContext
-            worker.execute {
-                val g = runCatching { Engine.glide(ctx) }.getOrNull() ?: return@execute
-                g.block(c.surface)
-                val text = g.serialize()
-                io.execute { GlideStore.save(ctx, text) }
-            }
+            english.blockSuggestion(c)
             notice("「${c.surface}」を候補に出さないようにしました")
-            showSuggestions(candidates.filter { it !== c }.map { it.surface })
+            english.showSuggestions(candidates.filter { it !== c }.map { it.surface })
             return
         }
         val conv = Engine.converter ?: return
@@ -1163,8 +706,8 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         if (c.kind == Candidate.Kind.PREDICTION) {
             conv.history.forget(r, c.surface)
             conv.history.block(r, c.surface)
-            historyDirty = true
-            saveHistory()
+            learner.historyDirty = true
+            learner.saveHistory()
             notice("「${c.surface}」を予測に出さないようにしました")
             refresh()
             return
@@ -1175,8 +718,8 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
             notice("学習した候補ではありません")
             return
         }
-        historyDirty = true
-        saveHistory()
+        learner.historyDirty = true
+        learner.saveHistory()
         if (fromDict) { val text = conv.userDict.serialize(); io.execute { UserDictStore.save(applicationContext, text) } }
         notice("「${c.surface}」を候補から削除しました")
         refresh()
@@ -1246,14 +789,14 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         if (::theme.isInitialized && themeKey != Prefs.themeKey(this)) setInputView(onCreateInputView())
         inputRoot?.let { r -> r.rootWindowInsets?.let { applyNavInset(it) } }
         redrawAll()
-        if (!restarting) finishBadReport(confirmed = false)
-        typedWord.setLength(0); typedWordValid = false
+        if (!restarting) badReports.finish(confirmed = false)
+        english.reset()
         resetComposition()
         if (::clipPanel.isInitialized && clipOpen) showClips(false)
         if (::emojiPanel.isInitialized && emojiOpen) showEmoji(false)
         if (::snippetPanel.isInitialized && snippetOpen) showSnippets(false)
         if (::keyboard.isInitialized) keyboard.flickThresholdDp = Prefs.flickThresholdDp(this).toFloat()
-        if (clipGeneration != ClipStore.generation) { clipGeneration = ClipStore.generation; clips.clear(); recentClipShownUntil = 0 }
+        clipHistory.checkCleared()
         val cls = info.inputType and InputType.TYPE_MASK_CLASS
         val variation = info.inputType and InputType.TYPE_MASK_VARIATION
         val password = (cls == InputType.TYPE_CLASS_TEXT && variation in setOf(
@@ -1271,122 +814,47 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
     }
 
     override fun onFinishInputView(finishingInput: Boolean) {
-        notice(null); endCandidateDrag()
+        notice(null); bin.end()
         super.onFinishInputView(finishingInput)
         if (reading.isNotEmpty()) commitKana()
-        corrections.finish()
-        compWords.clear()
-        finishTypedWord()
-        saveHistory()
+        learner.corrections.finish()
+        learner.clearPairs()
+        english.finishTypedWord()
+        learner.saveHistory()
     }
 
     override fun onDestroy() {
-        runCatching { clipboard.removePrimaryClipChangedListener(clipListener) }
-        saveHistory()
+        clipHistory.stop()
+        learner.saveHistory()
         worker.shutdown()
         io.shutdown()
         zenzWorker.shutdown()
         super.onDestroy()
     }
 
-    private fun saveHistory() {
-        if (!historyDirty) return
-        historyDirty = false
-        val text = Engine.converter?.history?.serialize() ?: return
-        io.execute { HistoryStore.save(applicationContext, text) }
-    }
-
     private fun applyMode() {
         keyboard.layout = Layouts.of(mode)
-        if (mode != Mode.ALPHA) clearSuggestions()
+        if (mode != Mode.ALPHA) english.clearSuggestions()
     }
 
-    /** The last word before the cursor (for the glide decoder's word pairs). */
-    private fun previousWord(before: String): String =
-        Regex("([A-Za-z']+)[^A-Za-z']*$").find(before.takeLast(40))?.groupValues?.get(1).orEmpty()
-
-    private var glidePath: List<GlideDecoder.P>? = null
-    private var glideGeom: Triple<Map<Char, GlideDecoder.P>, Float, Float>? = null
-    private var glidePrev = ""
-
-    /** Teach the glide decoder the word the user ended up with (and save, off the main thread). */
-    private fun learnGlide(word: String, previous: String, path: List<GlideDecoder.P>?, geom: Triple<Map<Char, GlideDecoder.P>, Float, Float>?) {
-        if (privateField || word.length < 2) return
-        val ctx = applicationContext
-        worker.execute {
-            val g = runCatching { Engine.glide(ctx) }.getOrNull() ?: return@execute
-            g.learn(word, previous, path, geom?.first, geom?.second ?: 1f, geom?.third ?: 1f)
-            val text = g.serialize()
-            io.execute { GlideStore.save(ctx, text) }
-        }
-    }
-
-    private fun endGlide(learn: Boolean = true) {
-        if (!glideMode) return
-        // the glided word (whichever candidate is in place now) stays: learn it
-        if (learn) {
-            val word = glideCommitted.removePrefix(glidePrefix)
-            val before = currentInputConnection?.getTextBeforeCursor(glideCommitted.length + 2, 0)?.toString().orEmpty()
-            if (word.isNotEmpty() && before.trimEnd().endsWith(word)) learnGlide(word, glidePrev, glidePath, glideGeom)
-        }
-        glidePath = null; glideGeom = null
-        glideMode = false; glideCommitted = ""; glidePrefix = ""
-        candidates = emptyList(); selected = -1; renderCandidates()
-    }
-
-    override fun onGlide(path: List<GlideDecoder.P>, centers: Map<Char, GlideDecoder.P>, keyWidth: Float, keyHeight: Float) {
-        typeSuggest = false; suggestSeq++
-        finishTypedWord()
-        val caps = keyboard.glideCaps
-        val prev = previousWord(currentInputConnection?.getTextBeforeCursor(40, 0)?.toString().orEmpty())
-        worker.execute {
-            val words = runCatching { Engine.glide(applicationContext).decode(path, centers, keyWidth, keyHeight, previous = prev) }.getOrDefault(emptyList())
-                .map { w -> if (caps) w.replaceFirstChar { it.uppercase() } else if (w == "i" || w.startsWith("i'")) w.replaceFirstChar { it.uppercase() } else w }
-            main.post {
-                // results are posted in order, so quick successive glides are all kept
-                if (words.isEmpty() || mode != Mode.ALPHA) return@post
-                val ic = currentInputConnection ?: return@post
-                endGlide()
-                val before = ic.getTextBeforeCursor(1, 0)?.toString().orEmpty()
-                glidePrefix = if (before.isNotEmpty() && !before[0].isWhitespace() && before[0] !in "([{\"'") " " else ""
-                glideCommitted = glidePrefix + words[0]
-                ic.commitText(glideCommitted, 1)
-                glideMode = true
-                glidePath = path; glideGeom = Triple(centers, keyWidth, keyHeight); glidePrev = prev
-                candidates = words.map { Candidate(it, 0, Candidate.Kind.ENGLISH) }
-                selected = 0
-                renderCandidates()
-            }
-        }
-    }
-
-    private fun replaceGlide(i: Int) {
-        val ic = currentInputConnection ?: return
-        val w = candidates.getOrNull(i)?.surface ?: return
-        ic.beginBatchEdit()
-        ic.deleteSurroundingText(glideCommitted.length, 0)
-        glideCommitted = glidePrefix + w
-        ic.commitText(glideCommitted, 1)
-        ic.endBatchEdit()
-        selected = i
-        renderCandidates()
-    }
+    override fun onGlide(path: List<GlideDecoder.P>, centers: Map<Char, GlideDecoder.P>, keyWidth: Float, keyHeight: Float) =
+        english.onGlide(path, centers, keyWidth, keyHeight)
 
     // ---- KeyboardView.Listener ----
 
     override fun onText(text: String) {
         notice(null)
-        endGlide()
-        corrections.endRun()
+        english.endGlide()
+        learner.corrections.endRun()
         if (cursorLeftComposition()) dropComposition()
-        if (mode == Mode.ALPHA) trackTyped(text)
+        if (mode == Mode.ALPHA) english.trackTyped(text)
         if (mode != Mode.KANA) {
             currentInputConnection?.commitText(text, 1)
-            corrections.typed(text)
+            learner.corrections.typed(text)
             return
         }
         if (selected >= 0) commitCandidate(selected)
-        if (compReading != null) resetCompound()
+        learner.resetCompound()
         if (reading.isEmpty()) captureContext()
         // typed where the cursor is inside the composition (the user tapped into it)
         val at = caret
@@ -1399,30 +867,13 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
     override fun onAction(action: Action) {
         if (action != Action.Report) notice(null)
         val ic = currentInputConnection ?: return
-        if (glideMode && action == Action.Backspace) {
-            // like Gboard: backspace right after a glide removes the whole word,
-            // but only if the cursor is still right after it
-            val word = glideCommitted.removePrefix(glidePrefix)
-            val before = ic.getTextBeforeCursor(glideCommitted.length, 0)?.toString().orEmpty()
-            endGlide(learn = false)   // deleted right away: not what the user wanted
-            when {
-                // the word plus the space we put in front of it
-                before == glidePrefix + word -> ic.deleteSurroundingText(before.length, 0)
-                // some apps trim or change that space: still remove the whole word
-                word.isNotEmpty() && before.endsWith(word) -> ic.deleteSurroundingText(word.length, 0)
-                else -> sendKey(KeyEvent.KEYCODE_DEL)
-            }
-            return
-        }
-        endGlide()
+        if (action == Action.Backspace && english.backspaceAfterGlide()) return
+        english.endGlide()
         // anything but ⌫ ends a run of deletions (what it took back is decided before the next conversion)
-        if (action != Action.Backspace && action != Action.Shift) corrections.endRun()
+        if (action != Action.Backspace && action != Action.Shift) learner.corrections.endRun()
         // the user moved the cursor away and the editor dropped our composing region without telling us
         if (cursorLeftComposition()) dropComposition()
-        if (action == Action.Backspace && typedWord.isNotEmpty()) { typedWord.deleteCharAt(typedWord.length - 1); if (mode == Mode.ALPHA) main.post { suggestTyping() } }
-        else if (action == Action.Left || action == Action.Right) { typedWord.setLength(0); typedWordValid = false; clearSuggestions() }
-        else if (action != Action.Backspace && action != Action.Shift) { finishTypedWord(); clearSuggestions() }
-        else if (action == Action.Backspace && typeSuggest) clearSuggestions()
+        english.beforeAction(action)
         when (action) {
             Action.Backspace -> when {
                 selected >= 0 -> { selected = -1; showComposing(); renderCandidates() }
@@ -1434,7 +885,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
                             val before = ic.getTextBeforeCursor(2, 0)?.toString().orEmpty()
                             if (before.isNotEmpty()) {
                                 val w = if (before.length == 2 && Character.isSurrogatePair(before[0], before[1])) 2 else 1
-                                trackCorrection()   // 院進学|して → 院進|して takes back part of a commit
+                                learner.trackCorrection()   // 院進学|して → 院進|して takes back part of a commit
                                 ic.deleteSurroundingText(w, 0)
                                 if (composeStart >= w) composeStart -= w   // the composition moved left with it
                             }
@@ -1444,10 +895,10 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
                         setMissedMa(emptySet())
                         if (cur >= 0) cur = at - 1
                         if (reading.isEmpty()) cur = -1
-                        resetCompound(); refresh()
+                        learner.resetCompound(); refresh()
                     }
                 }
-                else -> { trackCorrection(); sendKey(KeyEvent.KEYCODE_DEL) }
+                else -> { learner.trackCorrection(); sendKey(KeyEvent.KEYCODE_DEL) }
             }
             Action.Space -> when {
                 reading.isNotEmpty() && candidates.isNotEmpty() -> {
@@ -1455,7 +906,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
                     showComposing(); renderCandidates()
                 }
                 reading.isNotEmpty() -> Unit
-                else -> { ic.commitText(" ", 1); corrections.typed(" ") }
+                else -> { ic.commitText(" ", 1); learner.corrections.typed(" ") }
             }
             Action.Enter -> when {
                 selected >= 0 -> commitCandidate(selected)
@@ -1465,8 +916,8 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
                     val act = ei?.imeOptions?.and(EditorInfo.IME_MASK_ACTION) ?: EditorInfo.IME_ACTION_NONE
                     val noEnter = (ei?.imeOptions ?: 0) and EditorInfo.IME_FLAG_NO_ENTER_ACTION != 0
                     // sent / searched: the next text is a new message, not a correction of this one
-                    if (!noEnter && act != EditorInfo.IME_ACTION_NONE && act != EditorInfo.IME_ACTION_UNSPECIFIED) { corrections.finish(); ic.performEditorAction(act) }
-                    else { sendKey(KeyEvent.KEYCODE_ENTER); corrections.typed("\n") }
+                    if (!noEnter && act != EditorInfo.IME_ACTION_NONE && act != EditorInfo.IME_ACTION_UNSPECIFIED) { learner.corrections.finish(); ic.performEditorAction(act) }
+                    else { sendKey(KeyEvent.KEYCODE_ENTER); learner.corrections.typed("\n") }
                 }
             }
             // like Gboard: ◀▶ set where the first segment ends (the cursor inside the composition moves by tapping)
@@ -1481,7 +932,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
                 if (selected >= 0) { selected = -1 }
                 val at = caret
                 val next = if (at > 0) Layouts.cycleDakuten(reading[at - 1]) else null
-                if (next != null) { reading.setCharAt(at - 1, next); resetCompound(); refresh() }
+                if (next != null) { reading.setCharAt(at - 1, next); learner.resetCompound(); refresh() }
                 // ゛ did nothing here (み, ん…): likely a ま that hit the key below it — the converter tries it
                 else if (at > 0) { setMissedMa(missedMa + at); refresh() }
             }
@@ -1548,10 +999,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
             }
         }
         if (reading.isEmpty() && (newSelStart != oldSelStart || newSelEnd != oldSelEnd) && candidatesStart < 0) {
-            // a jump that is not explained by our own typing breaks word tracking
-            val typedJump = newSelStart == newSelEnd && newSelStart - oldSelEnd in 0..(if (glideMode) glideCommitted.length else 1)
-            val ownEdit = android.os.SystemClock.uptimeMillis() < suggestEditUntil
-            if (!typedJump && !ownEdit) { typedWord.setLength(0); typedWordValid = false; endGlide(); clearSuggestions() }
+            english.cursorMoved(oldSelEnd, newSelStart, newSelEnd)
         }
     }
 
@@ -1595,7 +1043,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         seq++
         reading.setLength(0); candidates = emptyList(); selected = -1; setMissedMa(emptySet())
         shownComposing = ""; cur = -1; composeStart = -1
-        resetCompound(); compWords.clear()
+        learner.resetCompound(); learner.clearPairs()
         if (::keyboard.isInitialized) keyboard.composing = false
         if (::candRow.isInitialized) renderCandidates()
     }
@@ -1611,8 +1059,8 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
     private fun resetComposition() {
         reading.setLength(0); candidates = emptyList(); selected = -1; seq++; setMissedMa(emptySet())
         cur = -1; composeStart = -1
-        resetCompound()
-        compWords.clear()
+        learner.resetCompound()
+        learner.clearPairs()
         if (::keyboard.isInitialized) keyboard.composing = false
         if (::candRow.isInitialized) renderCandidates()
     }
@@ -1741,8 +1189,8 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
     }
 
     private fun commitCandidate(i: Int) {
-        if (glideMode) { replaceGlide(i); return }
-        if (typeSuggest) { acceptSuggestion(i); return }
+        if (english.glideMode) { english.replaceGlide(i); return }
+        if (english.typeSuggest) { english.acceptSuggestion(i); return }
         val c = candidates.getOrNull(i) ?: return
         commit(c, rank = i)
     }
@@ -1751,19 +1199,16 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         val ic = currentInputConnection ?: return
         val full = reading.toString()
         val consumedReading = full.substring(0, c.consumed)
-        corrections.endRun()
+        learner.corrections.endRun()
         val before = ic.getTextBeforeCursor(40, 0)?.toString().orEmpty()
         ic.commitText(c.surface, 1)
-        trackCompound(full, c)
+        learner.trackCompound(full, c, candidates)
         val ts = System.currentTimeMillis()
 
         var entry: CorrectionTracker.Commit? = null
-        if (privateField) corrections.typed(c.surface)
+        if (privateField) learner.corrections.typed(c.surface)
         else {
-            val undo = learnFrom(c, consumedReading, rank)
-            // learned under the predicted word's own reading, so that is what a retyped reading is compared with
-            val learnedReading = if (c.kind == Candidate.Kind.PREDICTION && c.fullReading != null) c.fullReading else consumedReading
-            entry = CorrectionTracker.Commit(learnedReading, c.surface, undo, ts)
+            entry = learner.learn(c, consumedReading, rank, candidates, ts)
             if (Prefs.loggingEnabled(this)) {
                 val top = candidates.firstOrNull { it.consumed == c.consumed }?.surface
                 val ev = JSONObject()
@@ -1785,20 +1230,17 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
                 io.execute { log.append(ev) }
             }
             // after the commit's own log line: a "retype" line may point back at an earlier one
-            corrections.committed(entry) { textAroundCursor() }
+            learner.track(entry)
         }
 
-        badReport?.committed?.append(c.surface)
+        badReports.committed(c.surface)
         reading.delete(0, c.consumed)
         setMissedMa(emptySet())
         cur = -1; composeStart = -1
         selected = -1
         if (reading.isNotEmpty()) captureContext()
         keyboard.composing = reading.isNotEmpty()
-        if (reading.isEmpty()) {
-            val added = finishCompound()
-            if (entry != null) { entry.dictWord = added; learnPairs(entry.undo) } else compWords.clear()
-        }
+        if (reading.isEmpty()) learner.compositionDone(entry)
         if (reading.isNotEmpty()) refresh() else { candidates = emptyList(); seq++; renderCandidates() }
     }
 

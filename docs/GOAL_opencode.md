@@ -55,7 +55,7 @@ PREDEVAL split=dev ksr=(キー単位で測り直し: 測り直すこと)
 
 ## 2. 変更してよい場所
 
-- `app/src/main/java/dev/flickime/engine/Converter.kt` — `candidates()`（並べ方、予測をどこに何個入れるか、`predictionsFirst`、`addAltSentences` / `addDictPredictions` の条件）、`UserHistory`（学習の重み、上限）、`segmentCandidates`、zenz 関係の重み（`zenzWeight` / `zenzGenPenalty`）など。
+- `app/src/main/java/dev/flickime/engine/Converter.kt` — `candidates()`（並べ方、予測をどこに何個入れるか、`predictionsFirst`、`addAltSentences` / `addDictPredictions` の条件）、`engine/UserHistory.kt` の `UserHistory`（学習の重み、上限）、`segmentCandidates`、zenz 関係の重み（`zenzWeight` / `zenzGenPenalty`）など。
 - 必要なら他の `engine/*.kt` も。
 - アイデアの例（採用するかは測って決める）:
   - 読みと完全に一致する変換（consumed == 読みの長さ、かつ読みより長く補わないもの）を予測より前に置く。予測は、読みを打ち終えた時点では後ろに回すか、数を減らす。

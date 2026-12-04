@@ -6,7 +6,7 @@
 - FlickIME は作者 1 人（POCO F7）だけが使う、Android 用の日本語フリック IME。
 - 依頼ごとに次の流れで進めている:
   1. 変更する
-  2. `app/build.gradle.kts` の versionCode / versionName を 1 つ上げる（いまは 1.06）
+  2. `app/build.gradle.kts` の versionCode / versionName を 1 つ上げる（いまは 1.07）
   3. `./gradlew -q testDebugUnitTest assembleDebug` でテストとビルドを通す
   4. コミットして main に push する
   5. APK を作者に渡す
@@ -47,6 +47,29 @@
 - zenz の文から語を切り出すとき、語をまたいだ切れ端（「えをいい」など）がそのまま学習されている。
 - 入力前の文（context_before）が空のことがある。
 - 打ちかけの予測は効いている（サブエージェント、YouTube など）。
+
+## 他の OSS IME から（12/04 調査）
+試して入れなかったもの:
+- フリック方向のミス（同じキーの別の段: い⇄う）を直す（azooKey の誤り訂正）: ログで「消して打ち直した 1 文字違い」8 件のうち該当 0 件。効く根拠がなく、余計な直しが出るだけなので入れていない。
+- 全角カタカナ候補を決まった位置へ上げる（Mozc の t13n promotion）: 3〜5 番目のどこに置いても log one が下がった（89.2 → 88.1〜89.0%）。
+
+まだ試していない候補（効きそうな順）:
+1. zenz の再ランクで、学習した語を下げない（azooKey `ZenzCandidateEvaluator.swift` の learningPriority: 学習語のトークンに読みの長さに応じた加点）。PC で zenz を動かせる環境で測る。
+2. 学習の日数減衰（azooKey `LearningMemory.swift`: 32 日ごとに回数を半分、128 日使わなければ消す）。保存形式に日付が要る。
+3. 出したのに選ばれない予測を引っ込める（Mozc `user_history_predictor.cc` の MaybeRemoveUnselectedHistory: 表示回数に対する選択率が 0.05 未満なら消す）。
+4. 文節の区切りの学習（Mozc `user_boundary_history_rewriter.cc`）と、順位を変えたときだけ書く文脈つきの学習（`user_segment_history_rewriter.cc`）。
+5. zenz の推論が遅いときの打ち切りと休止（Karukan: 500ms で打ち切り、2 秒から倍々で最大 60 秒休む）。
+
+## コードの構成（1.07 で神クラスを分けた）
+- `FlickIMEService.kt` は変換の本体と画面の組み立てだけ。ほかは役割ごとのファイル:
+  - `Engine.kt`（辞書・LM・zenz・グライドの読み込み）
+  - `CommitLearner.kt`（確定からの学習、複合語、語ペア、取り消し、履歴の保存）
+  - `EnglishTyping.kt`（英語の打鍵候補とグライド）
+  - `ClipboardHistory.kt`（コピー履歴のデータ）
+  - `BadReportFlow.kt`（👎報告）
+  - `CandidateBin.kt`（候補をゴミ箱へドラッグして消す）
+- `engine/Converter.kt` から `Candidate.kt`・`UserHistory.kt`・`Kana.kt` を分けた。分けた後も評価の明細は 1 行も変わっていない。
+- 残っている大きなもの: `FlickIMEService.kt` の画面の組み立て（`onCreateInputView` / `buildKeyboard`）と 3 つのパネル（絵文字・📋・定型文）の開閉。ビューの参照が入り組んでいるので、実機で確かめながら分けること。
 
 ## メモ
 - 改善ループの指示書は `docs/GOAL_opencode.md`。GLM や DeepSeek が出してきたパッチは、必ず自分で測り直してから取り込む。

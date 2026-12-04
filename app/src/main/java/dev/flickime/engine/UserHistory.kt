@@ -1,0 +1,183 @@
+package dev.flickime.engine
+
+/**
+ * What the user taught the converter:
+ *  - a weight for (reading, surface) pairs they chose: an explicit pick counts 2,
+ *    a word inside a sentence they accepted counts 1;
+ *  - a penalty for the top candidate they passed over to pick something else;
+ *  - word pairs from what they committed (used when re-ranking whole sentences).
+ * Every change can be recorded in an [Undo] so an immediate correction can take it back.
+ */
+class UserHistory {
+    private val pos = HashMap<String, Int>()
+    private val neg = HashMap<String, Int>()
+    private val pairs = HashMap<String, Int>()
+    private val readings = HashSet<String>()
+    /** predictions the user removed (long-press): never suggested again, still convertible by typing them out */
+    private val blocked = HashSet<String>()
+    /** reading -> surfaces with a positive weight, sorted by reading for prefix lookups */
+    private val byReading = java.util.TreeMap<String, MutableSet<String>>()
+
+    @Volatile var version = 0
+        private set
+
+    class Undo {
+        internal class Step(val m: HashMap<String, Int>, val k: String, val before: Int, val after: Int)
+        internal val steps = ArrayList<Step>()
+        val isEmpty get() = steps.isEmpty()
+    }
+
+    private fun key(r: String, s: String) = "$r\t$s"
+    private fun ok(vararg s: String) = s.all { it.isNotEmpty() && '\t' !in it && '\n' !in it }
+
+    private fun set(m: HashMap<String, Int>, k: String, v: Int, undo: Undo?) {
+        undo?.steps?.add(Undo.Step(m, k, m[k] ?: 0, maxOf(v, 0)))
+        if (v <= 0) m.remove(k) else m[k] = v
+        version++
+    }
+
+    @Synchronized fun has(reading: String) = reading in readings
+    @Synchronized fun isEmpty() = pos.isEmpty() && neg.isEmpty()
+    @Synchronized fun count(reading: String, surface: String) = pos[key(reading, surface)] ?: 0
+
+    /** Cost bonus in Mozc cost units: positive = preferred, negative = passed over. */
+    @Synchronized fun score(reading: String, surface: String): Int {
+        if (reading !in readings) return 0
+        val k = key(reading, surface)
+        return minOf(pos[k] ?: 0, 12) * 450 - minOf(neg[k] ?: 0, 4) * 600
+    }
+
+    @Synchronized fun pair(w1: String, w2: String) = pairs["$w1\t$w2"] ?: 0
+
+    @Synchronized fun isBlocked(reading: String, surface: String) = blocked.isNotEmpty() && key(reading, surface) in blocked
+
+    /** Long-press → remove a prediction (Gboard-style): it is not predicted again. */
+    @Synchronized fun block(reading: String, surface: String) {
+        if (!ok(reading, surface)) return
+        blocked.add(key(reading, surface)); version++
+    }
+
+    /**
+     * Surfaces the user deliberately picked for exactly [reading] (weight >= 2), most picked first.
+     * Unlike [completions] these spell the reading itself, and they may not be in any dictionary
+     * (a Gboard-style shorthand, a mixed-script word): without this they could never come back.
+     */
+    @Synchronized fun picks(reading: String, limit: Int): List<String> {
+        if (reading !in readings) return emptyList()
+        val sf = byReading[reading] ?: return emptyList()
+        return sf.asSequence()
+            .map { it to (pos[key(reading, it)] ?: 0) }
+            .filter { it.second >= 2 }
+            .sortedByDescending { it.second }
+            .take(limit)
+            .map { it.first }
+            .toList()
+    }
+
+    @Synchronized fun learn(reading: String, surface: String, weight: Int = 2, undo: Undo? = null) {
+        if (!ok(reading, surface)) return
+        val k = key(reading, surface)
+        readings.add(reading)
+        byReading.getOrPut(reading) { LinkedHashSet() }.add(surface)
+        set(pos, k, (pos[k] ?: 0) + weight, undo)
+        // choosing it on purpose cancels an earlier "passed over"
+        if (weight >= 2 && neg.containsKey(k)) set(neg, k, 0, undo)
+    }
+
+    @Synchronized fun penalize(reading: String, surface: String, undo: Undo? = null) {
+        if (!ok(reading, surface)) return
+        val k = key(reading, surface)
+        readings.add(reading)
+        set(neg, k, (neg[k] ?: 0) + 1, undo)
+    }
+
+    @Synchronized fun learnPair(w1: String, w2: String, undo: Undo? = null) {
+        if (!ok(w1, w2)) return
+        val k = "$w1\t$w2"
+        set(pairs, k, (pairs[k] ?: 0) + 1, undo)
+    }
+
+    /**
+     * Takes back what [undo] recorded. Applied as differences, not by restoring old values, so what later
+     * commits taught stays when an earlier commit is taken back afterwards (a word typed again later).
+     */
+    @Synchronized fun revert(undo: Undo) {
+        for (s in undo.steps.asReversed()) {
+            val v = (s.m[s.k] ?: 0) - (s.after - s.before)
+            if (v <= 0) s.m.remove(s.k) else s.m[s.k] = v
+        }
+        undo.steps.clear()
+        version++
+    }
+
+    @Synchronized fun clear() { pos.clear(); neg.clear(); pairs.clear(); readings.clear(); byReading.clear(); blocked.clear(); version++ }
+
+    /** Drops everything learned for this word (long-press → delete on a candidate). */
+    @Synchronized fun forget(reading: String, surface: String): Boolean {
+        val k = key(reading, surface)
+        val had = pos.remove(k) != null
+        byReading[reading]?.let { it.remove(surface); if (it.isEmpty()) byReading.remove(reading) }
+        pairs.keys.removeAll { it.startsWith("$surface\t") || it.endsWith("\t$surface") }
+        version++
+        return had
+    }
+
+    /**
+     * Things the user committed whose reading starts with [prefix] (and is longer):
+     * (reading, surface, score), most used first. Only deliberate picks count (weight >= 2).
+     */
+    @Synchronized fun completions(prefix: String, limit: Int): List<Triple<String, String, Int>> {
+        if (prefix.isEmpty()) return emptyList()
+        val out = ArrayList<Triple<String, String, Int>>()
+        for ((r, surfaces) in byReading.subMap(prefix, true, prefix + '\uffff', false)) {
+            if (r.length <= prefix.length) continue
+            for (sf in surfaces) {
+                // a bare kana commit (ぎんがが) is not a word worth suggesting
+                if (sf == r) continue
+                // from a single character, only things picked more than once
+                if ((pos[key(r, sf)] ?: 0) < (if (prefix.length == 1) 4 else 2)) continue
+                val sc = score(r, sf)
+                if (sc > 0) out.add(Triple(r, sf, sc))
+            }
+        }
+        return out.sortedByDescending { it.third }.take(limit)
+    }
+
+    @Synchronized fun serialize(): String = buildString {
+        append("#v2\n")
+        // keep the file bounded: drop single sentence-word sightings first
+        val keepPos = if (pos.size > 60000) pos.filterValues { it > 1 } else pos
+        keepPos.forEach { (k, v) -> append("p\t").append(k).append('\t').append(v).append('\n') }
+        neg.forEach { (k, v) -> append("n\t").append(k).append('\t').append(v).append('\n') }
+        val keepPairs = if (pairs.size > 60000) pairs.filterValues { it > 1 } else pairs
+        keepPairs.forEach { (k, v) -> append("b\t").append(k).append('\t').append(v).append('\n') }
+        blocked.forEach { k -> append("x\t").append(k).append("\t1\n") }
+    }
+
+    @Synchronized fun load(text: String) {
+        clear()
+        val lines = text.lineSequence().toList()
+        if (lines.firstOrNull() == "#v2") {
+            for (line in lines.drop(1)) {
+                val p = line.split('\t')
+                if (p.size != 4) continue
+                val v = p[3].toIntOrNull() ?: continue
+                when (p[0]) {
+                    "p" -> { pos[key(p[1], p[2])] = v; readings.add(p[1]); byReading.getOrPut(p[1]) { LinkedHashSet() }.add(p[2]) }
+                    "n" -> { neg[key(p[1], p[2])] = v; readings.add(p[1]) }
+                    "b" -> pairs["${p[1]}\t${p[2]}"] = v
+                    "x" -> blocked.add(key(p[1], p[2]))
+                }
+            }
+        } else {
+            // v1: "reading surface count", one count per pick (= weight 2 now)
+            for (line in lines) {
+                val p = line.split('\t')
+                if (p.size == 3) p[2].toIntOrNull()?.let {
+                    pos[key(p[0], p[1])] = it * 2; readings.add(p[0]); byReading.getOrPut(p[0]) { LinkedHashSet() }.add(p[1])
+                }
+            }
+        }
+        version++
+    }
+}
