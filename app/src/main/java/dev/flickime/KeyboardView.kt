@@ -83,6 +83,17 @@ class KeyboardView(context: Context, private val listener: Listener, private val
         }
     }
 
+    /** ◀▶ held: sliding the finger then moves the cursor (a tap still does what ◀▶ do). */
+    private var arrowSlide = false
+    private var arrowAnchorX = 0f
+    private val arrowHold = Runnable {
+        val a = pressed?.action
+        if ((a == Action.Left || a == Action.Right) && !gliding) {
+            arrowSlide = true; arrowAnchorX = curX
+            performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+        }
+    }
+
     private val landscape get() =
         resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
 
@@ -395,11 +406,14 @@ class KeyboardView(context: Context, private val listener: Listener, private val
         trail.clear(); trail.add(GlideDecoder.P(x, y))
         performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
         val a = pressed?.action
-        if (a == Action.Backspace || a == Action.Left || a == Action.Right) {
+        if (a == Action.Backspace) {
             repeatAction = a
             listener.onAction(a)
             repeat.postDelayed(repeater, 400)
         }
+        // ◀▶: a tap acts on release; held, the slide that follows moves the cursor
+        arrowSlide = false
+        if (a == Action.Left || a == Action.Right) repeat.postDelayed(arrowHold, 350)
         if (pressed?.action == Action.Shift) { shiftLongPressed = false; repeat.postDelayed(shiftLock, 400) }
         lpOpen = false
         if (pressed?.let(::longPressOf) != null) repeat.postDelayed(longPress, 350)
@@ -411,6 +425,7 @@ class KeyboardView(context: Context, private val listener: Listener, private val
         repeat.removeCallbacks(repeater)
         repeat.removeCallbacks(shiftLock)
         repeat.removeCallbacks(longPress)
+        repeat.removeCallbacks(arrowHold)
         val k = pressed
         pressed = null
         if (lpOpen) {
@@ -423,6 +438,8 @@ class KeyboardView(context: Context, private val listener: Listener, private val
             if (shift == 1) shift = 0
         } else if (spaceDrag) {
             spaceDrag = false // the slide moved the cursor; don't also type a space
+        } else if (arrowSlide) {
+            arrowSlide = false // held and slid: the cursor moved already
         } else if (k != null) fire(k)
         if (shiftHoldId >= 0 && shift == 0) shift = 1 // still holding shift: keep capitals coming
         trail.clear()
@@ -474,12 +491,18 @@ class KeyboardView(context: Context, private val listener: Listener, private val
                     }
                     return true
                 }
+                if (arrowSlide) {
+                    val step = 12 * dp
+                    while (x - arrowAnchorX >= step) { listener.onAction(Action.CursorRight); arrowAnchorX += step; tick() }
+                    while (arrowAnchorX - x >= step) { listener.onAction(Action.CursorLeft); arrowAnchorX -= step; tick() }
+                    return true
+                }
                 if (pressed?.action == Action.Space) {
                     val step = if (layout.glide) keyWidth() * 0.6f else 14 * dp
                     if (!spaceDrag && abs(x - downX) > step) { spaceDrag = true; spaceAnchorX = downX }
                     if (spaceDrag) {
-                        while (x - spaceAnchorX >= step) { listener.onAction(Action.Right); spaceAnchorX += step; tick() }
-                        while (spaceAnchorX - x >= step) { listener.onAction(Action.Left); spaceAnchorX -= step; tick() }
+                        while (x - spaceAnchorX >= step) { listener.onAction(Action.CursorRight); spaceAnchorX += step; tick() }
+                        while (spaceAnchorX - x >= step) { listener.onAction(Action.CursorLeft); spaceAnchorX -= step; tick() }
                     }
                     return true
                 }
@@ -517,6 +540,7 @@ class KeyboardView(context: Context, private val listener: Listener, private val
             }
             MotionEvent.ACTION_CANCEL -> {
                 repeat.removeCallbacks(repeater); repeat.removeCallbacks(shiftLock); repeat.removeCallbacks(longPress)
+                repeat.removeCallbacks(arrowHold); arrowSlide = false
                 lpOpen = false; pressed = null; gliding = false; trail.clear()
                 shiftHoldId = -1; activeId = -1; redraw()
             }
@@ -543,7 +567,7 @@ class KeyboardView(context: Context, private val listener: Listener, private val
                 }
                 lastShiftTap = now
             }
-            Action.Backspace, Action.Left, Action.Right -> Unit // handled on down / repeat
+            Action.Backspace -> Unit // handled on down / repeat
             else -> listener.onAction(effective(k))
         }
     }

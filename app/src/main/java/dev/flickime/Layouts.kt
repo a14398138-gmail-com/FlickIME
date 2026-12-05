@@ -8,6 +8,9 @@ sealed class Action {
     object Enter : Action()
     object Left : Action()
     object Right : Action()
+    /** Moves the text cursor by one (◀▶ held then slid, the space bar slid, the strip below the keys slid). */
+    object CursorLeft : Action()
+    object CursorRight : Action()
     object Mode : Action()     // あ ⇄ abc (123 → あ)
     object ToNumber : Action()
     object Dakuten : Action()

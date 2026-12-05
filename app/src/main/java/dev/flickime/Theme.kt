@@ -202,7 +202,11 @@ class Theme(
             setStroke((1 * dp).toInt().coerceAtLeast(1), Color.argb(rimA, 255, 255, 255))
         }
         val iv = (insetVDp * dp).toInt()
-        return if (iv > 0) InsetDrawable(gd, 0, iv, 0, iv) else gd
+        // the inset is only drawn: an InsetDrawable reports it as padding, and a view given it as background
+        // would take that padding (losing its own side padding for good: candidates then run together)
+        return if (iv > 0) object : InsetDrawable(gd, 0, iv, 0, iv) {
+            override fun getPadding(padding: android.graphics.Rect): Boolean { padding.set(0, 0, 0, 0); return false }
+        } else gd
     }
 
     /** Frosted overlay colour for expanded candidate panel. */

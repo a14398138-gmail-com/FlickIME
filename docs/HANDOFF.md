@@ -6,7 +6,7 @@
 - FlickIME は作者 1 人（POCO F7）だけが使う、Android 用の日本語フリック IME。
 - 依頼ごとに次の流れで進めている:
   1. 変更する
-  2. `app/build.gradle.kts` の versionCode / versionName を 1 つ上げる（いまは 1.19）
+  2. `app/build.gradle.kts` の versionCode / versionName を 1 つ上げる（いまは 1.20）
   3. `./gradlew -q testDebugUnitTest assembleDebug` でテストとビルドを通す
   4. コミットして main に push する
   5. APK を作者に渡す
@@ -172,6 +172,8 @@ ksr について（12/04 に調べた）:
   - `ClipboardHistory.kt`（コピー履歴のデータ）
   - `BadReportFlow.kt`（👎報告）
   - `CandidateBin.kt`（候補をゴミ箱へドラッグして消す）
+- 1.20: カーソル移動。◀▶ を長押し（350ms）してから横にスライド、空白キーのスライド、キーの下の何もない帯（ナビゲーションバーの上の余白）のスライドは、どれも `Action.CursorLeft/CursorRight`（12dp ごとに 1 文字）。入力中は読みの中のカーソル（タップで入るのと同じ）を動かし、読みの端で止まる。入力していないときは文書のカーソル。◀▶ のタップは離したときに今までどおり（入力中は区切り、そうでなければカーソル）。押しっぱなしの連続移動はやめた。
+- 1.20: 候補の境目が消える不具合を直した。Liquid Glass の選択中の背景（`pillDrawable(insetVDp=…)` の InsetDrawable）が余白をもつため、背景にした候補の左右の余白が 0 に上書きされ、選択を外しても戻らなかった（空白キーで選んだことのある候補が詰まって並ぶ）。
 - 1.19: UI のアイコンは絵文字を使わず `LineIcons.kt` の線画（24 グリッド、線幅 1.75、角丸）に統一した。キーは今までのラベル（⌫ ⏎ 😊 🌐 ⚙ ◀ ▶ ␣ ⇧ ⇪ 👎 ✓）を名前として残し、`KeyboardView` が線画に置き換えて描く。候補バー・📋 の一覧・フローティングの取っ手・ゴミ箱・絵文字パネルのタブと下段は `IconDrawable`。新しいアイコンを足すときは `LineIcons.I` に足す。
 - `engine/Converter.kt` から `Candidate.kt`・`UserHistory.kt`・`Kana.kt` を分けた。分けた後も評価の明細は 1 行も変わっていない。
 - 学習の規則は `engine/CommitLearning.kt`（12/05）。アプリ（`CommitLearner.kt`）と評価器（`tools/predeval/EvalLog.kt` の `ReplayLearner`）の両方がこれを呼ぶので、学習の変更はそのまま評価で測れる。

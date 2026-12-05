@@ -534,6 +534,22 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         barViews.clear()
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         inputRoot = root
+        // the empty strip below the keys (over the navigation bar): sliding along it moves the cursor
+        var stripAnchor = Float.NaN
+        root.setOnTouchListener { v, e ->
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN ->
+                    if (v.paddingBottom > 0 && e.y >= v.height - v.paddingBottom) { stripAnchor = e.x; true } else false
+                MotionEvent.ACTION_MOVE -> if (stripAnchor.isNaN()) false else {
+                    val step = 12 * dp
+                    while (e.x - stripAnchor >= step) { onAction(Action.CursorRight); stripAnchor += step; v.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK) }
+                    while (stripAnchor - e.x >= step) { onAction(Action.CursorLeft); stripAnchor -= step; v.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK) }
+                    true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> { val was = !stripAnchor.isNaN(); stripAnchor = Float.NaN; was }
+                else -> !stripAnchor.isNaN()
+            }
+        }
         val bgImage = if (theme.glass && !theme.transparent) BackgroundImage.load(this) else null
         if (theme.glass && theme.transparent) {
             root.background = if (floating) {
@@ -715,6 +731,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         if (highlight) {
             if (theme.glass) background = theme.pillDrawable(12f, insetVDp = 4f) else setBackgroundColor(theme.selectedBg)
         }
+        setPadding((12 * dp).toInt(), 0, (12 * dp).toInt(), 0)
         setOnClickListener { expand(false); commitCandidate(i) }
         // bar views are reused between keystrokes: look the candidate up by position at press time
         setOnLongClickListener { v -> candidates.getOrNull(i)?.let { startCandidateDrag(it, v) }; true }
@@ -1047,6 +1064,8 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
                 }
             }
             // like Gboard: ◀▶ set where the first segment ends (the cursor inside the composition moves by tapping)
+            Action.CursorLeft -> moveCursor(-1)
+            Action.CursorRight -> moveCursor(+1)
             Action.Left -> if (reading.isEmpty()) sendKey(KeyEvent.KEYCODE_DPAD_LEFT) else moveBoundary(-1)
             Action.Right -> if (reading.isEmpty()) sendKey(KeyEvent.KEYCODE_DPAD_RIGHT) else moveBoundary(+1)
             Action.Mode -> {
@@ -1266,6 +1285,18 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
     }
 
     /** Shrink / extend the first segment, like Gboard's ◀▶ during conversion. */
+    /**
+     * Moves the text cursor one place: in the text when nothing is being composed, else inside the composition
+     * (where the next kana goes, like tapping into it); it stops at the composition's ends.
+     */
+    private fun moveCursor(delta: Int) {
+        if (reading.isEmpty()) { sendKey(if (delta < 0) KeyEvent.KEYCODE_DPAD_LEFT else KeyEvent.KEYCODE_DPAD_RIGHT); return }
+        if (selected >= 0) { selected = -1; renderCandidates() }
+        val next = (caret + delta).coerceIn(0, reading.length)
+        val nc = if (next >= reading.length) -1 else next
+        if (nc != cur) { cur = nc; shownCaret = caret; refresh() }
+    }
+
     private fun moveBoundary(delta: Int) {
         val n = reading.length
         // like Gboard: before converting, the whole reading is one segment and ◀ shrinks it from the end;
@@ -1413,6 +1444,8 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
                 } else {
                     tv.background = null
                 }
+                // a background may bring padding of its own: keep the gap between candidates
+                tv.setPadding((12 * dp).toInt(), 0, (12 * dp).toInt(), 0)
             }
         }
         val expandVis = when {

@@ -173,7 +173,7 @@ class EnglishTyping(private val host: Host) {
     /** A key other than a letter: updates the word being typed (before the key does its work). */
     fun beforeAction(action: Action) {
         if (action == Action.Backspace && typedWord.isNotEmpty()) { typedWord.deleteCharAt(typedWord.length - 1); if (host.alphaMode) host.main.post { suggestTyping() } }
-        else if (action == Action.Left || action == Action.Right) { typedWord.setLength(0); typedWordValid = false; clearSuggestions() }
+        else if (action == Action.Left || action == Action.Right || action == Action.CursorLeft || action == Action.CursorRight) { typedWord.setLength(0); typedWordValid = false; clearSuggestions() }
         else if (action != Action.Backspace && action != Action.Shift) { finishTypedWord(); clearSuggestions() }
         else if (action == Action.Backspace && typeSuggest) clearSuggestions()
     }
