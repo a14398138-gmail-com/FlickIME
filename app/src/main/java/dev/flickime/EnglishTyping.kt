@@ -64,6 +64,9 @@ class EnglishTyping(private val host: Host) {
     /** Forgets the word being typed (a new field). */
     fun reset() { typedWord.setLength(0); typedWordValid = false }
 
+    /** The English word being typed (for the log). */
+    fun typedWordText() = typedWord.toString()
+
     fun finishTypedWord() {
         val w = typedWord.toString().trim('\'')
         val valid = typedWordValid

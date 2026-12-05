@@ -693,11 +693,57 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         main.postDelayed(hideNotice, if (action != null) 6000 else 2500)
     }
 
+    /** A log line, unless the field is private or logging is off. */
+    private fun logEvent(ev: JSONObject) {
+        if (privateField || !Prefs.loggingEnabled(this)) return
+        ev.put("version", BuildConfig.VERSION_NAME).put("app", currentInputEditorInfo?.packageName ?: "")
+        io.execute { log.append(ev) }
+    }
+
+    /**
+     * A run of ⌫ inside the composition (fixing the reading before converting): logged as one
+     * "compose_delete" line when the next other key, tap or commit comes.
+     */
+    private var bsBefore: String? = null
+    private var bsDeleted = StringBuilder()
+    private var bsCount = 0
+    private var bsTs = 0L
+
+    private fun flushComposeDelete() {
+        val before = bsBefore ?: return
+        val after = reading.toString()
+        logEvent(JSONObject()
+            .put("type", "compose_delete")
+            .put("ts", bsTs)
+            .put("before", before)
+            .put("after", after)
+            .put("deleted", bsDeleted.toString())
+            .put("count", bsCount)
+            .put("cleared", after.isEmpty()))
+        bsBefore = null; bsDeleted.setLength(0); bsCount = 0
+    }
+
+    /** A candidate dragged to the bin: what was removed, where it stood and what the removal did. */
+    private fun logRemove(c: Candidate, mode: String, reading: String, result: String) {
+        logEvent(JSONObject()
+            .put("type", "remove")
+            .put("ts", System.currentTimeMillis())
+            .put("mode", mode)
+            .put("reading", reading)
+            .put("full_reading", this.reading.toString())
+            .put("surface", c.surface)
+            .put("kind", c.kind.name)
+            .put("source", c.source?.name ?: JSONObject.NULL)
+            .put("rank", candidates.indexOfFirst { it === c })
+            .put("result", result))
+    }
+
     private fun removeCandidate(c: Candidate) {
         if (english.glideMode) return
         if (english.typeSuggest) {
             // an English suggestion while typing: not suggested again
             english.blockSuggestion(c)
+            logRemove(c, "english", english.typedWordText(), "blocked")
             notice("「${c.surface}」を候補に出さないようにしました")
             english.showSuggestions(candidates.filter { it !== c }.map { it.surface })
             return
@@ -707,6 +753,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         if (c.kind == Candidate.Kind.PREDICTION) {
             conv.history.forget(r, c.surface)
             conv.history.block(r, c.surface)
+            logRemove(c, "kana", r, "blocked")
             learner.historyDirty = true
             learner.saveHistory()
             notice("「${c.surface}」を予測に出さないようにしました")
@@ -715,6 +762,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         }
         val fromHistory = conv.history.forget(r, c.surface)
         val fromDict = conv.userDict.remove(r, c.surface)
+        logRemove(c, "kana", r, when { fromHistory && fromDict -> "forgot_history_dict"; fromHistory -> "forgot_history"; fromDict -> "forgot_dict"; else -> "not_learned" })
         if (!fromHistory && !fromDict) {
             notice("学習した候補ではありません")
             return
@@ -816,6 +864,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
 
     override fun onFinishInputView(finishingInput: Boolean) {
         notice(null); bin.end()
+        flushComposeDelete()
         super.onFinishInputView(finishingInput)
         if (reading.isNotEmpty()) commitKana()
         learner.corrections.finish()
@@ -844,6 +893,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
     // ---- KeyboardView.Listener ----
 
     override fun onText(text: String) {
+        flushComposeDelete()
         notice(null)
         english.endGlide()
         learner.corrections.endRun()
@@ -869,6 +919,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         if (action != Action.Report) notice(null)
         val ic = currentInputConnection ?: return
         if (action == Action.Backspace && english.backspaceAfterGlide()) return
+        if (action != Action.Backspace && action != Action.Shift) flushComposeDelete()
         english.endGlide()
         // anything but ⌫ ends a run of deletions (what it took back is decided before the next conversion)
         if (action != Action.Backspace && action != Action.Shift) learner.corrections.endRun()
@@ -892,6 +943,8 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
                             }
                         }
                     } else {
+                        if (bsBefore == null) { bsBefore = reading.toString(); bsTs = System.currentTimeMillis() }
+                        bsDeleted.insert(0, reading[at - 1]); bsCount++
                         reading.deleteCharAt(at - 1)
                         setMissedMa(emptySet())
                         if (cur >= 0) cur = at - 1
@@ -1040,6 +1093,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
     private fun setMissedMa(v: Set<Int>) { missedMa = v; Engine.converter?.missedMaAt = v }
 
     private fun dropComposition() {
+        flushComposeDelete()
         currentInputConnection?.finishComposingText()
         seq++
         reading.setLength(0); candidates = emptyList(); selected = -1; setMissedMa(emptySet())
@@ -1197,6 +1251,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
     }
 
     private fun commit(c: Candidate, rank: Int) {
+        flushComposeDelete()
         val ic = currentInputConnection ?: return
         val full = reading.toString()
         val consumedReading = full.substring(0, c.consumed)

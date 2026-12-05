@@ -6,7 +6,7 @@
 - FlickIME は作者 1 人（POCO F7）だけが使う、Android 用の日本語フリック IME。
 - 依頼ごとに次の流れで進めている:
   1. 変更する
-  2. `app/build.gradle.kts` の versionCode / versionName を 1 つ上げる（いまは 1.15）
+  2. `app/build.gradle.kts` の versionCode / versionName を 1 つ上げる（いまは 1.16）
   3. `./gradlew -q testDebugUnitTest assembleDebug` でテストとビルドを通す
   4. コミットして main に push する
   5. APK を作者に渡す
@@ -76,6 +76,9 @@
    - カーソルの手前に打った文字（確定・空白・英字）を追い、⌫ がどの確定を消したかを見る。続けて消した確定は、半分以上消えたら学習を戻す。ただし 1 回の ⌫ の連続で 5 語以上消えたら、書き直しではなく文を捨てたと見なして戻さない。
    - 同じ読み（または片方の読みがもう片方で始まる）を 60 秒以内に別の変換で確定し直し、前の語が文中から消えていたら、前の語の学習を戻す。共通部分が同じ変換なら戻さない（低くてもいけるかも → 低くても）。
    - ログに `retype` 行（committed / reading / retyped）を書く。`correction` 行には `run`（その ⌫ の連続で消えた語数）を足した。`build_predict_eval.py` は retype された確定も評価から外す。
+   - 1.16: ログに 2 種類足した（どちらも非公開の欄・ログ記録オフでは書かない）。評価データ作り（`build_predict_eval.py`）はまだ使っていない。
+     - `remove`: 候補をゴミ箱へ捨てた。`mode`（kana / english）・`reading`・`full_reading`・`surface`・`kind`・`source`・`rank`（その候補の位置）・`result`（blocked = 予測を二度と出さない / forgot_history / forgot_dict / forgot_history_dict / not_learned = 学習した語でなく何もしなかった）。
+     - `compose_delete`: 変換前の読みを ⌫ で消した。続けて押した ⌫ をまとめて 1 行（次の別のキー・タップ・確定のときに書く）。`before`（消す前の読み）・`after`・`deleted`（消えた文字）・`count`・`cleared`（読みを全部消したか）。直後の確定行と並べると「打ち間違い → 打ち直し」が分かる。
    - `UserHistory.revert` は差分で戻すようにした（前の確定を後から戻しても、後の確定の学習が残る）。
    - one / ksr では測れない（評価は削除を再生しない）。1.05 の基準値（zenz なし、dev）: log one=89.2%、ajimee one=67.5%、口語 one=92.0%、ksr=1.9%。
 2. ~~濁点・半濁点・小の付け忘れを、どの位置でも直す~~ → 1.06 で済み（`Converter.forgotMarkFix`）。
