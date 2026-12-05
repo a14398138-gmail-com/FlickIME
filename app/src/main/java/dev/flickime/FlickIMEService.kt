@@ -1286,15 +1286,12 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
 
     /** Shrink / extend the first segment, like Gboard's ◀▶ during conversion. */
     /**
-     * Moves the text cursor one place: in the text when nothing is being composed, else inside the composition
-     * (where the next kana goes, like tapping into it); it stops at the composition's ends.
+     * The slides (◀▶ held, the space bar, the strip below the keys): one place per step, the same as tapping ◀▶.
+     * In the composition the cursor is also where the first segment ends, so there is one thing to move.
      */
     private fun moveCursor(delta: Int) {
-        if (reading.isEmpty()) { sendKey(if (delta < 0) KeyEvent.KEYCODE_DPAD_LEFT else KeyEvent.KEYCODE_DPAD_RIGHT); return }
-        if (selected >= 0) { selected = -1; renderCandidates() }
-        val next = (caret + delta).coerceIn(0, reading.length)
-        val nc = if (next >= reading.length) -1 else next
-        if (nc != cur) { cur = nc; shownCaret = caret; refresh() }
+        if (reading.isEmpty()) sendKey(if (delta < 0) KeyEvent.KEYCODE_DPAD_LEFT else KeyEvent.KEYCODE_DPAD_RIGHT)
+        else moveBoundary(delta)
     }
 
     private fun moveBoundary(delta: Int) {
