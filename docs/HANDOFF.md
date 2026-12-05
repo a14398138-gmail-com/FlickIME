@@ -14,25 +14,33 @@
 - コミットメッセージは英語で書き、末尾に作業したモデルの Co-Authored-By 行を付ける。
 - `eval/`、`out/`、作者のログ（*.jsonl / *.txt）、ツイートで学習したモデルは、作者の私的なデータ。コミットにも返答にも書き写さない。
 
-## ここから再開する（12/05 1.11 統合済み）
-- **main の状態:** GitHub の 1.10（8fb3353）に、ローカルの文書コミット 2 つと今回の **1.11**（w1 / w2 / w4 / w5 調整版の統合、`KanaFirstEval.kt` 追加、テスト＆APK ビルド済み）を積んだ状態。この PC に GitHub のサインインが無い場合は、Google ドライブの「FlickIME 1.07（未push）」フォルダーに 1.11 の APK・パッチ（`flickime-1.11.patch`）・バンドル（`flickime-1.11.bundle`）・更新後の `HANDOFF.md` を置いてある。
-- **基準値（1.11、zenz あり、12/04 のログ）:**
-  - **dev:** log one=94.8% (1.10 比 +0.8 pt) taps=1.22 (-0.09) vis=93.0% top1=85.6% miss=2.1% (-1.2 pt) / part vis=29.6% ／ AJIMEE one=86.5% top1=84.8% miss=7.1% ／ 口語 one=96.0% top1=93.5% ／ ksr=7.2% (+2.2 pt) ksr_new=2.9% (+2.4 pt) conv1=70.7% ／ `KANAFIRST` first=86.2% (1.10 比 +2.8 pt) wrong=55 (-20) short kfirst=98.4%
-  - **test:** log one=94.8% taps=1.16 vis=93.3% top1=86.1% miss=2.0% / part vis=26.9% ／ ksr=12.1% ksr_new=3.5% conv1=71.0% ／ `KANAFIRST` first=88.8% wrong=34 short kfirst=95.3%
-- **1.10 基準値（参考、12/04 のログ）:**
-  - zenz あり dev: log one=94.0% taps=1.31 vis=91.8% top1=85.9% miss=3.3% / part vis=29.6% ／ AJIMEE one=86.5% top1=84.8% ／ 口語 one=96.0% top1=93.5% ／ ksr=5.0% ksr_new=0.5% conv1=71.1% ／ `KANAFIRST` first=83.4% wrong=75
-  - zenz なし dev: log one=87.1% taps=1.79 vis=82.5% top1=69.2% miss=9.7% / part vis=37.0% ／ AJIMEE one=64.0% top1=57.1% ／ 口語 one=92.0% top1=89.1% ／ ksr=5.0%
-- **w1〜w6 の検証結果（zenz あり判定、w3〜w5 は DeepSeek V4.1 Flash Free にて続行）:**
-  - **w1（採用・1.11 統合済み）:** 読み全体が辞書語にあるのに最良文が複数語に分割されたとき、その 1 語を別の文分割候補の前に出す（単体 zenz: log one 94.0→94.3%, taps 1.31→1.30）。
-  - **w2（採用・1.11 統合済み）:** 最良 2 文から 1 語／隣接 2 語を他の LM 既知語・ユーザー語に差し替えた再変換候補を生成し、上位 4 件（`reconvertZenz = 4`、`ZENZ_MAX_CANDIDATES = 15` 上限）を zenz の同一バッチで再スコア・先頭 4 件を候補に出す（単体 zenz: log one 94.0→94.2%, taps 1.31→1.23, miss 3.3→2.3%, ksr 5.0→6.6%, ksr_new 0.5→2.2%）。
-  - **w3（不採用）:** 2 語分割の先頭語追加＋n-gram 差ゲート（<150）は NOZENZ で log one 87.3%・part vis 40.7% だったが、zenz ありで `log one 94.0→93.7%`・`part vis 29.6→22.2%` に悪化したため差し戻し。zenz で測る場合は `Sentence.zenz` のスコア差（nats）でゲートするか zenz 側の余裕確保が必要。
-  - **w4（採用・1.11 統合済み）:** 複数語入力の末尾で打ちかけの語を補完する候補（`tailCompletions`）を、2 文字以上伸びかつ未完語または LM で元の末尾より頻出な場合に限り、最初の非自明な別分割文の直後・他予測より前に 1 件出す（単体 zenz: 回帰ゼロで ksr 5.0→5.5%, ksr_new 0.5→1.0%）。
-  - **w5（調整して採用・1.11 統合済み）:** 新評価器 `tools/predeval/KanaFirstEval.kt` / `kanafirst.sh` を追加。1〜2 文字読みおよび最良変換が 1 文字語だけ漢字化されたときはひらがな（または 1 文字語をかなに戻した文 `kanaParticles`）を先頭に保ち、通常の 1 文字漢字化かな戻し候補は `part vis` を守るため `reconversions` の直後に配置（単体版は `part vis` 29.6→22.2% と競合したが、配置調整後の統合版で `part vis` 29.6% を維持したまま `KANAFIRST` first 83.4→86.2%, wrong 75→55 を達成）。
-  - **w6（不採用）:** 助詞省略ボーナス（`EVAL_POB=1000`）は `NOZENZ=1` で `log one 87.1→87.0%`・`ajimee one 64.0→63.5%`・`conv1 71.1→70.7%` に悪化し、zenz ありでも最大 1 件しか動かない見込みのため不採用。
-- **採用条件（12/04 からこれで判定、zenz あり）:** log one が上がる（同じなら taps が下がる）／ AJIMEE と口語の top1 がそれぞれ 1.0 pt 以上下がらない／ AJIMEE と口語の one がそれぞれ 2.0 pt 以上下がらない／ ksr と conv1 が 1.0 pt 以上下がらない。試行は `NOZENZ=1`、採否は zenz ありで。
+## ここから再開する（12/05 朝、Claude Code が検証して書いた）
+- **main の状態:** GitHub の 1.10（`8fb3353`）の上に、ローカルだけのコミットが 4 つ（push していない。この PC には GitHub のサインインが無い）。
+  1. `64de639` GOAL_opencode.md の反省（§6 任せ方の注意）
+  2. `911430a` 12/04 夕方の引き継ぎ
+  3. `cdad098` **1.11**（w1 / w2 / w4 / w5 の統合。OpenCode の DeepSeek / Gemini がまとめ、Claude Code が zenz ありで検証済み）
+  4. `d10488b` **学習の処理をアプリと評価器で共通にした**（`engine/CommitLearning.kt`、`tools/predeval/EvalLog.kt`。OpenCode が実装、Claude Code が見直し・テスト 63 件・計測してコミット）。アプリの動きの違いは 1 つだけ: 長いひらがなの確定（読み 7 文字以上を ⏎ で確定。多くはカーソル移動で打ち切られたもの）を語ペアに入れない。版は 1.11 のまま。
+  - Google ドライブの「FlickIME 1.07（未push）」に、1.11 の APK・パッチ（`flickime-1.11.patch`）・バンドルがある（`d10488b` は入っていない）。
+- **1.11 の検証（12/05、Claude Code、zenz あり、12/04 のログの dev、旧評価器）:** log one 94.0 → 94.8%、taps 1.31 → 1.22、vis 91.8 → 93.0%、miss 3.3 → 2.1%、top1 85.9 → 85.6% ／ AJIMEE・口語は one・top1 とも同じ ／ ksr 5.0 → 7.2%、ksr_new 0.5 → 2.9%、conv1 71.1 → 70.7%。採用条件を満たす。速さは、別のツールの評価と同時に走ったため測れていない（w2 の再変換が zenz に 4 個まで足すので、実機の体感を確かめること）。
+- **基準値（`d10488b`、新しい評価器 = 再生でもアプリと同じ学習、dev）:** 学習の写し方が変わったので、これより前の数値とは比べられない。
+  - zenz あり: log one=94.9% taps=1.20 vis=93.1% top1=85.3% miss=1.8% / part vis=37.0% ／ AJIMEE one=86.5% top1=84.8% ／ 口語 one=96.0% top1=93.5% ／ ksr=6.4% ksr_new=2.2% conv1=67.5% ／ KANAFIRST first=86.3% wrong=52
+  - zenz なし: log one=86.5% taps=1.56 vis=81.7% top1=66.9% miss=6.1% / part vis=33.3% ／ AJIMEE one=64.0% top1=57.1% ／ 口語 one=92.0% top1=89.1% ／ ksr=6.4% conv1=67.5% ／ KANAFIRST first=73.0% wrong=56 ／ SLIPEVAL top2=44.2% noise=0.9%
+- **調査 3（短い読みを文脈なしで学習しない）は不採用。zenz なしの数値で学習の変更を判断しないこと。**
+  - zenz なしでは大きく効いて見えた: 1 文字の読みを学習しないと log one 86.5 → 90.4%、2 文字以下で 92.3%、3 文字以下で 92.7%。ksr も 6.4 → 8.5%（2 文字以下）。
+  - zenz あり（スマホの条件）では逆: log one 94.9 → 94.5〜94.8%、miss 1.8 → 2.8〜2.9%、taps 1.20 → 1.25〜1.28（top1 は 85.3 → 86.1% と少し上がる）。前に確定した短い語が候補に出るので、学習を切ると「候補に無い」が増える。
+  - 1 番目を飛ばして選んだときの罰（penalize）は、外しても数値がほぼ動かない（zenz なし one +0.1）。
+- **w3（部分確定。2 番目の文が近いときは 2 番目を譲る＋別の 1 語目）も、新しい評価器では不採用。**
+  - zenz あり: log one 94.9 → 94.8%（1 件）、部分確定がバーに見える割合 37.0 → 33.3% ／ AJIMEE one 86.5 → 88.0%、口語 96.0 → 100%（1.08 で失った分は戻る）。「2 番目を譲る」だけ（`altFirstWords = 0`）でも log 94.8%、part vis 29.6%。
+  - 作者のログでは 1 件の損、公開の文では明らかな得。作者の判断で入れるなら、コミット `0e8a455`（loop/w3）を cherry-pick する。
 - **次にやること:**
-  1. **学習の処理を評価器と揃える。** 評価の再生（`ConvEval.runLog`、`PredEval`、`KanaFirstEval`）はアプリの `CommitLearner` ではなく自前の学習の写しを使っている（切れ端の除外、選び直した 1 番目への罰、予測の読みでの学習などが入っていない）。学習の中身を engine の純 Kotlin の関数にまとめ、アプリと評価器の両方から呼ぶ。基準値が変わるので、1.11 の区切りから着手する。これができると、調査 3（機能語は文脈なしで学習しない）を測れる。
-  2. 下の「他の OSS IME から」の未着手の候補（調査 3、5、7〜11）と、w3 の zenz スコア差ゲート。
+  1. GitHub への push（作者が別のツールで行う。`git pull --rebase` してから）。
+  2. 1.11 を実機で試す（特に変換の速さ。w2 の再変換）。
+  3. 下の「他の OSS IME から」の残り（5、7〜11）。学習の変更は、必ず zenz ありの log で決める。
+  4. 採用条件のメモ（12/04 から、zenz あり）: log one が上がる（同じなら taps が下がる）／ AJIMEE と口語の top1 がそれぞれ 1.0 pt 以上下がらない／ AJIMEE と口語の one がそれぞれ 2.0 pt 以上下がらない／ ksr と conv1 が 1.0 pt 以上下がらない。試行は `NOZENZ=1`、採否は zenz ありで。
+- **12/04〜05 のサブエージェントと別のツールの経緯（記録）:**
+  - Claude Code のサブエージェント（Opus）6 つ（w1〜w6）と、作者が動かした OpenCode（DeepSeek V4.1 Flash）・Antigravity（Gemini）が、同じ worktree で並行して作業していた。w1 / w2 / w4 / w5 のブランチのコミットは OpenCode が作ったもの（w4 / w5 は中身を書き換えたうえで）。w5 の版は zenz ありで測られないまま 1.11 に入ったが、1.11 全体の zenz ありの検証で採用条件を満たした。
+  - 同じフォルダーを 2 つ以上の AI が同時に触ると、未コミットの変更を消し合う（w3 の作業ツリーが途中で `reset` された）。並行で動かすときは、作業フォルダーとブランチを分け、だれが何をするかを先に決めること。
+  - w1〜w6 の報告の要点: w1 = 読み全体が 1 語なら別の分け方より前（log +0.3）。w2 = 1〜2 語の差し替え（再変換）と zenz での採点（候補に無い 20 → 14 件）。w4 = 打ちかけの最後の語の補完を 1 つ前に（ksr +0.5）。w5 = 物差し `KanaFirstEval` を追加。作者は答えがかなのとき ⏎ より 1 番目のタップを多く使う（324 対 150）。w6 = 助詞を省いた言い方のボーナスは zenz ありで動く余地が 1 件しかなく不採用（コードは `w6/out/particle_omission.patch`）。
 
 ## 評価（JDK だけで動く）
 - 最初に 1 回 `tools/loop/setup.sh` を実行する。
@@ -117,6 +125,7 @@ ksr について（12/04 に調べた）:
   - `BadReportFlow.kt`（👎報告）
   - `CandidateBin.kt`（候補をゴミ箱へドラッグして消す）
 - `engine/Converter.kt` から `Candidate.kt`・`UserHistory.kt`・`Kana.kt` を分けた。分けた後も評価の明細は 1 行も変わっていない。
+- 学習の規則は `engine/CommitLearning.kt`（12/05）。アプリ（`CommitLearner.kt`）と評価器（`tools/predeval/EvalLog.kt` の `ReplayLearner`）の両方がこれを呼ぶので、学習の変更はそのまま評価で測れる。
 - 残っている大きなもの: `FlickIMEService.kt` の画面の組み立て（`onCreateInputView` / `buildKeyboard`）と 3 つのパネル（絵文字・📋・定型文）の開閉。ビューの参照が入り組んでいるので、実機で確かめながら分けること。
 
 ## メモ
@@ -124,6 +133,7 @@ ksr について（12/04 に調べた）:
 - 作者が GitHub に直接ファイルを上げることがあるので、push する前に `git pull --rebase` する。
 - Windows で作業するとき:
   - パスが長いフォルダでは llama.cpp のビルドが「ファイル名または拡張子が長すぎます」で止まる。短いフォルダに置くか、`subst Q: <フォルダ>` で短いドライブにしてから `Q:` で gradlew を動かす。
+  - `gradlew.bat` を Python の `subprocess.run(..., capture_output=True)` で呼ぶ場合は、`--no-daemon` を付けるかファイルへリダイレクトしないと、新しく立った Gradle デーモンがパイプを握って終了待ちになることがある。
   - `python3` がないことがある。setup.sh などは、`python` を呼ぶだけの `python3` を PATH に置いて動かす（`PYTHONUTF8=1` も付ける）。
   - Claude Code からこの PC のシェル（Git Bash）にヒアドキュメント（`cat <<EOF`）で書くと、続けて 2 つ並んだバックスラッシュが 1 つになってしまう。バックスラッシュを含むスクリプトは、ファイル書き込みのツールで書く。
   - Java には `/c/...` ではなく `C:/...` 形式のパスを渡す（Git Bash のパスのままだと読めない）。
