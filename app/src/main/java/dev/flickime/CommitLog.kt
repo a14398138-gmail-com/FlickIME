@@ -110,10 +110,14 @@ object Prefs {
     const val DEFAULT_FLICK_DP = 22
     fun flickThresholdDp(c: Context) = p(c).getInt("flick_dp", DEFAULT_FLICK_DP)
     fun setFlickThresholdDp(c: Context, v: Int) = p(c).edit().putInt("flick_dp", v).apply()
-    fun glassTheme(c: Context) = p(c).getBoolean("glass", false)
+    fun glassTheme(c: Context) = p(c).getBoolean("glass", true)
     fun setGlassTheme(c: Context, v: Boolean) = p(c).edit().putBoolean("glass", v).apply()
+    fun glassTransparent(c: Context) = p(c).getBoolean("glass_transparent", true)
+    fun setGlassTransparent(c: Context, v: Boolean) = p(c).edit().putBoolean("glass_transparent", v).apply()
+    fun glassTone(c: Context) = p(c).getInt("glass_tone", 0).coerceIn(0, 2)
+    fun setGlassTone(c: Context, v: Int) = p(c).edit().putInt("glass_tone", v.coerceIn(0, 2)).apply()
     /** Changes whenever the look changes, so the keyboard knows to rebuild. */
-    fun themeKey(c: Context) = "${glassTheme(c)}:${p(c).getLong("bg", 0)}:${glassParams(c)}:${barRows(c)}"
+    fun themeKey(c: Context) = "${glassTheme(c)}:${glassTransparent(c)}:${glassTone(c)}:${p(c).getLong("bg", 0)}:${glassParams(c)}:${barRows(c)}"
     fun glassParams(c: Context): GlassParams =
         GlassParams.fields.fold(GlassParams()) { acc, f -> acc.with(f.first, p(c).getInt("glass_${f.first}", 100)) }
     fun setGlassParams(c: Context, g: GlassParams) = p(c).edit().apply {

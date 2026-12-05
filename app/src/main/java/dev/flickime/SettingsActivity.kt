@@ -39,11 +39,42 @@ class SettingsActivity : Activity() {
         col.addView(status)
         col.addView(button("1. キーボードを有効にする") { startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS)) })
         col.addView(button("2. キーボードを切り替える") { (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).showInputMethodPicker() })
+        val preview = GlassPreview(this).apply {
+            params = Prefs.glassParams(this@SettingsActivity)
+            transparent = Prefs.glassTransparent(this@SettingsActivity)
+            tone = Prefs.glassTone(this@SettingsActivity)
+        }
         col.addView(Switch(this).apply {
-            text = "ガラス風デザイン（試験的）"
+            text = "リキッドガラス風デザイン"
             isChecked = Prefs.glassTheme(this@SettingsActivity)
             setOnCheckedChangeListener { _, v -> Prefs.setGlassTheme(this@SettingsActivity, v) }
         }.also { glassSwitch = it })
+        col.addView(Switch(this).apply {
+            text = "背景を透過してぼかす（Android 12以降）"
+            isChecked = Prefs.glassTransparent(this@SettingsActivity)
+            setOnCheckedChangeListener { _, v ->
+                Prefs.setGlassTransparent(this@SettingsActivity, v)
+                preview.transparent = v
+            }
+        })
+        col.addView(text("ガラスの色調", 15f))
+        col.addView(android.widget.RadioGroup(this).apply {
+            orientation = android.widget.RadioGroup.HORIZONTAL
+            listOf("自動", "ダーク", "ライト").forEachIndexed { i, label ->
+                addView(android.widget.RadioButton(this@SettingsActivity).apply {
+                    id = 9200 + i
+                    text = label
+                    textSize = 15f
+                    setPadding(0, 0, (18 * dp).toInt(), 0)
+                })
+            }
+            check(9200 + Prefs.glassTone(this@SettingsActivity))
+            setOnCheckedChangeListener { _, id ->
+                val t = id - 9200
+                Prefs.setGlassTone(this@SettingsActivity, t)
+                preview.tone = t
+            }
+        })
         col.addView(button("ガラスの背景に画像を設定") {
             startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                 addCategory(Intent.CATEGORY_OPENABLE); type = "image/*"
@@ -53,7 +84,6 @@ class SettingsActivity : Activity() {
 
         col.addView(text("ガラスの調整", 20f))
         col.addView(text("100% が初期値です。変更はキーボードを開き直すと反映されます。", 13f))
-        val preview = GlassPreview(this).apply { params = Prefs.glassParams(this@SettingsActivity) }
         col.addView(preview)
         val bars = ArrayList<Pair<String, android.widget.SeekBar>>()
         for ((key, name, max) in GlassParams.fields) {
@@ -336,8 +366,12 @@ class SettingsActivity : Activity() {
             Thread {
                 val ok = runCatching { BackgroundImage.save(this, contentResolver.openInputStream(uri)!!.use { UserDictionary.readLimited(it, 50 * 1024 * 1024) }) }.getOrDefault(false)
                 runOnUiThread {
-                    if (ok) { Prefs.setGlassTheme(this, true); toast("背景画像を設定しました"); recreate() }
-                    else toast("画像を読み込めませんでした")
+                    if (ok) {
+                        Prefs.setGlassTheme(this, true)
+                        Prefs.setGlassTransparent(this, false)
+                        toast("背景画像を設定しました")
+                        recreate()
+                    } else toast("画像を読み込めませんでした")
                 }
             }.start()
             return

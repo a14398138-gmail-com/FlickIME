@@ -237,7 +237,8 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
                 text = item; maxLines = 3; ellipsize = android.text.TextUtils.TruncateAt.END
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f); setTextColor(fgColor())
                 setPadding(pad, pad, pad, pad)
-                setBackgroundColor(Color.argb(if (night) 40 else 120, 255, 255, 255))
+                if (theme.glass) background = theme.pillDrawable(14f)
+                else setBackgroundColor(Color.argb(if (night) 40 else 120, 255, 255, 255))
                 setOnClickListener {
                     if (reading.isNotEmpty()) commitKana()
                     currentInputConnection?.commitText(item, 1)
@@ -274,7 +275,8 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         for (item in sorted) {
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
-                setBackgroundColor(Color.argb(if (night) 40 else 120, 255, 255, 255))
+                if (theme.glass) background = theme.pillDrawable(14f)
+                else setBackgroundColor(Color.argb(if (night) 40 else 120, 255, 255, 255))
             }
             val tv = TextView(this).apply {
                 text = if (item.text.length > 300) item.text.take(300) + "…（${item.text.length}文字）" else item.text
@@ -309,10 +311,23 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         compositionContext = currentInputConnection?.getTextBeforeCursor(40, 0)?.toString().orEmpty()
     }
 
+    private var crossWindowBlurEnabled = false
+    private var blurListener: java.util.function.Consumer<Boolean>? = null
+
     override fun onCreate() {
         super.onCreate()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val wm = getSystemService(WINDOW_SERVICE) as android.view.WindowManager
+            crossWindowBlurEnabled = wm.isCrossWindowBlurEnabled
+            val listener = java.util.function.Consumer<Boolean> { enabled ->
+                crossWindowBlurEnabled = enabled
+                if (::theme.isInitialized) applyWindowBackdrop(window?.window)
+            }
+            blurListener = listener
+            wm.addCrossWindowBlurEnabledListener(mainExecutor, listener)
+        }
         // decode the background picture before the first show needs it
-        worker.execute { runCatching { if (Prefs.glassTheme(applicationContext)) BackgroundImage.load(applicationContext) } }
+        worker.execute { runCatching { if (Prefs.glassTheme(applicationContext) && !Prefs.glassTransparent(applicationContext)) BackgroundImage.load(applicationContext) } }
         if (Prefs.zenzEnabled(this)) zenzWorker.execute { Engine.loadZenz(applicationContext) }
         clipHistory.start()
         log = CommitLog(this)
@@ -328,19 +343,55 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
     private var originalWindowBg: android.graphics.drawable.Drawable? = null
     private var savedOriginalBg = false
 
+    private fun isLiveTransparentGlass(): Boolean =
+        ::theme.isInitialized && !floating && theme.glass && theme.transparent
+
+    private fun applyWindowBackdrop(w: android.view.Window?) {
+        if (w == null) return
+        if (!savedOriginalBg) {
+            originalWindowBg = w.decorView.background
+            savedOriginalBg = true
+        }
+        if (floating) {
+            w.clearFlags(android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+            w.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) w.setBackgroundBlurRadius(0)
+            return
+        }
+        if (isLiveTransparentGlass()) {
+            w.setFormat(android.graphics.PixelFormat.TRANSLUCENT)
+            w.clearFlags(android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+            w.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            w.findViewById<View>(android.R.id.inputArea)?.background = null
+            @Suppress("DEPRECATION")
+            w.navigationBarColor = Color.TRANSPARENT
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) w.isNavigationBarContrastEnforced = false
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                w.insetsController?.setSystemBarsAppearance(
+                    if (theme.darkGlass) 0 else android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS,
+                    android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS,
+                )
+            }
+            val blurPx = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && crossWindowBlurEnabled) {
+                (28f * dp * theme.params.blur / 100f).toInt().coerceIn(0, 180)
+            } else 0
+            w.setBackgroundDrawable(LiquidGlassPanelDrawable(theme.darkGlass, dp, theme.params, blurActive = blurPx > 0, allCorners = false))
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) w.setBackgroundBlurRadius(blurPx)
+            return
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) w.setBackgroundBlurRadius(0)
+        if (savedOriginalBg) w.setBackgroundDrawable(originalWindowBg)
+    }
+
     override fun onCreateInputView(): View {
         floating = Prefs.floating(this)
         val kb = buildKeyboard()
         val w = window.window
-        if (w != null && !savedOriginalBg) { originalWindowBg = w.decorView.background; savedOriginalBg = true }
+        applyWindowBackdrop(w)
         if (!floating) {
             floatContainer = null; floatCard = null
-            if (savedOriginalBg) w?.setBackgroundDrawable(originalWindowBg)
             return kb
         }
-        // The input view fills the screen but is transparent; only the card takes touches
-        // (see onComputeInsets), so the app underneath keeps its full size and stays usable.
-        w?.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
         val screenH = if (Build.VERSION.SDK_INT >= 30)
             (getSystemService(WINDOW_SERVICE) as android.view.WindowManager).currentWindowMetrics.bounds.height()
         else resources.displayMetrics.heightPixels
@@ -357,11 +408,12 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         var scale = clampScale(Prefs.floatScale(this).takeIf { it > 0f } ?: if (landscape) 0.6f else 0.82f)
         keyboard.floatScale = scale
         val cardW = (portraitW * scale).toInt()
+        val cardRadius = (if (theme.glass && theme.transparent) 22f else 18f) * dp
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             elevation = 12 * dp
             outlineProvider = object : android.view.ViewOutlineProvider() {
-                override fun getOutline(v: View, o: android.graphics.Outline) = o.setRoundRect(0, 0, v.width, v.height, 18 * dp)
+                override fun getOutline(v: View, o: android.graphics.Outline) = o.setRoundRect(0, 0, v.width, v.height, cardRadius)
             }
             clipToOutline = true
             background = kb.background
@@ -484,16 +536,23 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         barViews.clear()
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         inputRoot = root
-        val bgImage = if (theme.glass) BackgroundImage.load(this) else null
-        if (bgImage != null) {
-            root.background = opaque(GlassBackdrop(night, translucent = false, image = bgImage, params = theme.params))
+        val bgImage = if (theme.glass && !theme.transparent) BackgroundImage.load(this) else null
+        if (theme.glass && theme.transparent) {
+            root.background = if (floating) {
+                LiquidGlassPanelDrawable(theme.darkGlass, dp, theme.params, blurActive = false, allCorners = true)
+            } else null
+        } else if (bgImage != null) {
+            root.background = opaque(GlassBackdrop(theme.darkGlass, translucent = false, image = bgImage, params = theme.params))
         } else if (theme.glass) {
             // opaque backdrop: the app behind the keyboard must not show through
-            root.background = opaque(GlassBackdrop(night, translucent = false, params = theme.params))
+            root.background = opaque(GlassBackdrop(theme.darkGlass, translucent = false, params = theme.params))
         } else {
             root.setBackgroundColor(theme.background)
         }
-        val bar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val bar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            if (theme.glass) setPadding(0, (4 * dp).toInt(), 0, 0)
+        }
         candRow = BarRows(this).apply { rows = barRows() }
         candScroll = SwipeHorizontalScrollView(this).apply {
             suppress = { bin.dragging != null }
@@ -534,7 +593,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
             ellipsize = android.text.TextUtils.TruncateAt.END
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f); setTextColor(fgColor())
             setPadding((10 * dp).toInt(), 0, (10 * dp).toInt(), 0)
-            setBackgroundColor(theme.selectedBg)
+            if (theme.glass) background = theme.pillDrawable(14f) else setBackgroundColor(theme.selectedBg)
             visibility = View.GONE
             setOnClickListener { clipHistory.clips.firstOrNull()?.let { pasteClip(it.text) } }
         }
@@ -552,7 +611,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         noticeAction = TextView(this).apply {
             gravity = Gravity.CENTER; setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f); setTextColor(fgColor())
             setPadding((14 * dp).toInt(), 0, (14 * dp).toInt(), 0)
-            setBackgroundColor(theme.selectedBg)
+            if (theme.glass) background = theme.pillDrawable(12f) else setBackgroundColor(theme.selectedBg)
         }
         val noticeClose = TextView(this).apply {
             text = "×"; gravity = Gravity.CENTER; setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f); setTextColor(fgColor())
@@ -585,7 +644,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         }
         body.addView(keyboard)
         flow = FlowLayout(this).apply { rowHeight = (48 * dp).toInt() }
-        if (theme.glass) flow.setBackgroundColor(Color.argb(if (night) 60 else 90, 255, 255, 255))
+        if (theme.glass) flow.setBackgroundColor(theme.panelOverlayColor())
         panel = SwipeScrollView(this).apply {
             suppress = { bin.dragging != null }
             addView(flow)
@@ -631,7 +690,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
 
     /** Solid colour under the glass so nothing behind the keyboard window can ever show through. */
     private fun opaque(d: android.graphics.drawable.Drawable) = android.graphics.drawable.LayerDrawable(arrayOf(
-        android.graphics.drawable.ColorDrawable(if (night) Color.rgb(14, 16, 28) else Color.rgb(222, 228, 242)), d,
+        android.graphics.drawable.ColorDrawable(if (theme.darkGlass) Color.rgb(14, 16, 28) else Color.rgb(222, 228, 242)), d,
     ))
 
     private fun expand(on: Boolean) {
@@ -651,7 +710,9 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         setPadding((12 * dp).toInt(), 0, (12 * dp).toInt(), 0)
         gravity = Gravity.CENTER
         isSingleLine = true
-        if (highlight) setBackgroundColor(theme.selectedBg)
+        if (highlight) {
+            if (theme.glass) background = theme.pillDrawable(12f, insetVDp = 4f) else setBackgroundColor(theme.selectedBg)
+        }
         setOnClickListener { expand(false); commitCandidate(i) }
         // bar views are reused between keystrokes: look the candidate up by position at press time
         setOnLongClickListener { v -> candidates.getOrNull(i)?.let { startCandidateDrag(it, v) }; true }
@@ -809,6 +870,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
 
     override fun onWindowShown() {
         super.onWindowShown()
+        applyWindowBackdrop(window?.window)
         // insets can arrive late or not at all for a re-shown window: apply what the window has now, right away
         inputRoot?.let { r -> applyNavInset(r.rootWindowInsets); r.requestApplyInsets() }
         redrawAll()
@@ -876,6 +938,12 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
     }
 
     override fun onDestroy() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            blurListener?.let { l ->
+                runCatching { (getSystemService(WINDOW_SERVICE) as android.view.WindowManager).removeCrossWindowBlurEnabledListener(l) }
+            }
+            blurListener = null
+        }
         clipHistory.stop()
         learner.saveHistory()
         worker.shutdown()
@@ -1337,7 +1405,12 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
             val sel = i == selected
             if (tv.tag != sel) {
                 tv.tag = sel
-                tv.setBackgroundColor(if (sel) theme.selectedBg else Color.TRANSPARENT)
+                if (sel) {
+                    if (theme.glass) tv.background = theme.pillDrawable(12f, insetVDp = 4f)
+                    else tv.setBackgroundColor(theme.selectedBg)
+                } else {
+                    tv.background = null
+                }
             }
         }
         val expandVis = when {

@@ -126,11 +126,13 @@ class KeyboardView(context: Context, private val listener: Listener, private val
             cachedFloatScale == floatScale && cachedLand == land) return cachedRects
         val keys = layout.keys
         val rh = height / layout.rows.toFloat()
-        val m = (if (layout.glide) 2.5f else 3f) * dp + (if (theme.glass) 1f * dp else 0f)
-        val cw = contentWidth; val cl = contentLeft
+        val edgePad = if (theme.glass && !layout.glide) 4f * dp else 0f
+        val mH = (if (layout.glide) 2.5f else if (theme.glass) 3.5f else 3f) * dp
+        val mV = (if (layout.glide) 2.5f else if (theme.glass) 4.2f else 3f) * dp
+        val cw = contentWidth - 2 * edgePad; val cl = contentLeft + edgePad
         cachedRects = Array(keys.size) { i ->
             val k = keys[i]
-            RectF(cl + k.x * cw + m, k.row * rh + m, cl + (k.x + k.w) * cw - m, (k.row + k.rowSpan) * rh - m)
+            RectF(cl + k.x * cw + mH, k.row * rh + mV, cl + (k.x + k.w) * cw - mH, (k.row + k.rowSpan) * rh - mV)
         }
         cachedLayout = layout; cachedW = width; cachedH = height; cachedFloatScale = floatScale; cachedLand = land
         return cachedRects
@@ -141,9 +143,11 @@ class KeyboardView(context: Context, private val listener: Listener, private val
         val idx = layout.keys.indexOf(k)
         if (idx >= 0) return rects[idx]
         val rh = height / layout.rows.toFloat()
-        val m = (if (layout.glide) 2.5f else 3f) * dp + (if (theme.glass) 1f * dp else 0f)
-        val cw = contentWidth; val cl = contentLeft
-        return RectF(cl + k.x * cw + m, k.row * rh + m, cl + (k.x + k.w) * cw - m, (k.row + k.rowSpan) * rh - m)
+        val edgePad = if (theme.glass && !layout.glide) 4f * dp else 0f
+        val mH = (if (layout.glide) 2.5f else if (theme.glass) 3.5f else 3f) * dp
+        val mV = (if (layout.glide) 2.5f else if (theme.glass) 4.2f else 3f) * dp
+        val cw = contentWidth - 2 * edgePad; val cl = contentLeft + edgePad
+        return RectF(cl + k.x * cw + mH, k.row * rh + mV, cl + (k.x + k.w) * cw - mH, (k.row + k.rowSpan) * rh - mV)
     }
 
     private fun out(k: KeyDef, s: String?): String? =
@@ -181,6 +185,11 @@ class KeyboardView(context: Context, private val listener: Listener, private val
                 else -> out(k, k.label)!!
             }
             labelPaint.color = if (k.primary) Color.WHITE else textColor
+            if (theme.glass && (theme.darkGlass || k.primary)) {
+                labelPaint.setShadowLayer(2f * dp, 0f, 1f * dp, Color.argb(95, 0, 0, 0))
+            } else {
+                labelPaint.clearShadowLayer()
+            }
             labelPaint.textSize = when {
                 showFlick -> 30f
                 layout.glide && label.length == 1 -> 21f
@@ -228,6 +237,11 @@ class KeyboardView(context: Context, private val listener: Listener, private val
     }
 
     private val bubblePaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val bubbleRimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 1.1f * dp
+        color = Color.argb(145, 255, 255, 255)
+    }
     private val bubbleText = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
 
     /**
@@ -267,6 +281,7 @@ class KeyboardView(context: Context, private val listener: Listener, private val
         val big = rad * (1f + 0.12f * pull)
         popupRect.set(bx - big, by - big, bx + big, by + big)
         c.drawRoundRect(popupRect, big * 0.45f, big * 0.45f, bubblePaint)
+        if (theme.glass) c.drawRoundRect(popupRect, big * 0.45f, big * 0.45f, bubbleRimPaint)
         bubbleText.color = theme.popupText; bubbleText.alpha = 255
         bubbleText.textSize = 30 * dp
         c.drawText(ch, bx, by + bubbleText.textSize / 3, bubbleText)
