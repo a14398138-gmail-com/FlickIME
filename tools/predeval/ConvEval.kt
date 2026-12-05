@@ -32,6 +32,9 @@ import java.nio.channels.FileChannel
  *   mrr   = mean reciprocal rank (0 when missing)
  *   miss  = not among the candidates at all (has to be fixed by hand)
  *   barN  = mean number of candidates visible in the bar
+ * BLOCKERS line: when the answer is not in the bar (further down or missing), how many of the bar's places each
+ * source of candidates held (Candidate.source: FIRST_SENTENCE, ALT_SENTENCE, FIRST_WORD, DICT_PRED, ...).
+ * The detail file shows each candidate's source as surface[SOURCE].
  */
 object ConvEval {
     private fun map(f: File) = RandomAccessFile(f, "r").use { it.channel.map(FileChannel.MapMode.READ_ONLY, 0, it.length()) }
@@ -71,7 +74,12 @@ object ConvEval {
         var n = 0; var kana = 0; var top1 = 0; var vis = 0; var miss = 0; var rr = 0.0; var taps = 0; var barN = 0; var ms = 0L
         /** partial commits (only the first word of what was typed was committed): how many, how many in the bar */
         var part = 0; var partVis = 0
+        /** answer in the list but out of the bar, or missing: where the candidates taking the bar came from */
+        val blockers = java.util.TreeMap<String, Int>()
         val detail = StringBuilder()
+        /** one line: which sources hold the bar when the answer is not on it (most first) */
+        fun blockLine() = "BLOCKERS set=$set split=$split " + blockers.entries.sortedByDescending { it.value }
+            .joinToString(" ") { "${it.key}=${it.value}" }
         private val all get() = n + kana
         fun line() = "CONVEVAL set=$set split=$split all=$all one=${pa(kana + vis)} taps=${"%.2f".format(taps.toDouble() / maxOf(all, 1))} " +
             "| conv n=$n vis=${p(vis)} top1=${p(top1)} mrr=${"%.3f".format(rr / maxOf(n, 1))} miss=${p(miss)} barN=${"%.1f".format(barN.toDouble() / maxOf(n, 1))} " +
@@ -107,10 +115,11 @@ object ConvEval {
             idx < bar -> { s.vis++; s.taps += 1 }
             else -> s.taps += 2
         }
+        if (idx < 0 || idx >= bar) for (c in cands.take(bar)) { val k = c.source?.name ?: "-"; s.blockers[k] = (s.blockers[k] ?: 0) + 1 }
         if (idx == 0) s.top1++
         if (idx >= 0) s.rr += 1.0 / (idx + 1)
         s.detail.append("$id\t${if (partial) "$reading<$typed" else reading}\t${answers.first()}\trank=${if (idx < 0) "-" else (idx + 1).toString()}\tbar=$bar\t" +
-            cands.take(8).joinToString(" | ") { it.surface } + "\n")
+            cands.take(8).joinToString(" | ") { "${it.surface}[${it.source ?: "-"}]" } + "\n")
         return cands
     }
 
@@ -151,5 +160,6 @@ object ConvEval {
         }
         args.getOrNull(4)?.let { File(it).writeText(s.detail.toString()) }
         println(s.line())
+        println(s.blockLine())
     }
 }

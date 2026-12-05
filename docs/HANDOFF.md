@@ -6,7 +6,7 @@
 - FlickIME は作者 1 人（POCO F7）だけが使う、Android 用の日本語フリック IME。
 - 依頼ごとに次の流れで進めている:
   1. 変更する
-  2. `app/build.gradle.kts` の versionCode / versionName を 1 つ上げる（いまは 1.13）
+  2. `app/build.gradle.kts` の versionCode / versionName を 1 つ上げる（いまは 1.14）
   3. `./gradlew -q testDebugUnitTest assembleDebug` でテストとビルドを通す
   4. コミットして main に push する
   5. APK を作者に渡す
@@ -51,6 +51,8 @@
   - `tools/predeval/conv.sh log eval dev`: 主指標の `one` = 読みを打ち終えてから 1 アクション（確定キーまたは見えている候補のタップ）で確定できた割合
   - `tools/predeval/run.sh eval dev`: `ksr` = 予測変換で節約できたキー入力の割合。12 キーの押し方どおりに再生する（じ＝し＋゛）
   - AJIMEE と口語 50 文: 回帰がないかの確認に使う
+  - conv.sh は `BLOCKERS` 行も出す: 正解がバーに無いとき、バーを占めていた候補の出どころ（`Candidate.source`）の内訳。明細では各候補が `表記[SOURCE]` で出る。
+  - `tools/predeval/golden.sh OUT log=eval ajimee=build/ajimee.tsv casual=tools/eval/casual.tsv`: 全部の読みの 1 キーごとの候補の並びを丸ごと書き出す。並びを変えないはずの変更（作り替え）の前後で取り、`cmp` で一致を確かめる。
 - zenz を PC 上で動かすには、`tools/loop/build_zenz_host.sh` を実行して `ZENZ_LIB=...` を設定する（setup.sh が自動でやる）。
 - 変更は必ず数値で確かめてから入れる。評価データの語や文をハードコードしない。
 
@@ -127,6 +129,13 @@ ksr について（12/04 に調べた）:
   - `CandidateBin.kt`（候補をゴミ箱へドラッグして消す）
 - `engine/Converter.kt` から `Candidate.kt`・`UserHistory.kt`・`Kana.kt` を分けた。分けた後も評価の明細は 1 行も変わっていない。
 - 学習の規則は `engine/CommitLearning.kt`（12/05）。アプリ（`CommitLearner.kt`）と評価器（`tools/predeval/EvalLog.kt` の `ReplayLearner`）の両方がこれを呼ぶので、学習の変更はそのまま評価で測れる。
+- `Converter.candidates()` は 1.14 で 3 段にした（並びは 1 件も変えていない）:
+  1. バケット: 候補の出どころごとの遅延シーケンス（`Candidate.Source`: FIRST_SENTENCE / ALT_SENTENCE / FIRST_WORD / TAIL_FIRST / DICT_PRED / EXACT_WORD / PREFIX など 24 種）。
+  2. スロット表（`plan`）: どのバケットから何個取るかを上から並べたリスト。条件（語数、先頭がひらがなか、3 文字以上か など）はここに集める。
+  3. 組み立て: スロットの順に取り出し、重複を飛ばして詰め、最後に `reorder()`（学習した語を同じ長さの候補の中で前へ）。
+  - 同じバケットが複数のスロットに出てくると、前回の続きから取る（辞書の予測は最初に来たスロットで全部出る）。`take` は、すでに並んでいて足されなかった候補も 1 個と数える。
+  - 並びを変えたいときはスロット表を、候補の中身を変えたいときはバケットを触る。どちらも golden.sh で前後を比べ、意図しない差がないか見る。
+  - 作り替えの確認: 11/23–28 のログ（全確定・1 キーごと）・AJIMEE・口語の 32,381 回の呼び出しで、作り替え前と完全に一致。zenz あり（AJIMEE・口語）、`EVAL_TAIL_POS=2`、`EVAL_TAIL=0` でも一致。
 - 残っている大きなもの: `FlickIMEService.kt` の画面の組み立て（`onCreateInputView` / `buildKeyboard`）と 3 つのパネル（絵文字・📋・定型文）の開閉。ビューの参照が入り組んでいるので、実機で確かめながら分けること。
 
 ## メモ

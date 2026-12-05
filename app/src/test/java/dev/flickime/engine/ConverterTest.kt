@@ -139,6 +139,16 @@ class ConverterTest {
         conv.history.clear()
     }
 
+    @Test fun everyCandidateKnowsItsSource() {
+        for (r in listOf("きょうはいいてんきですね", "ありが", "で", "かんじ")) {
+            val c = conv.candidates(r)
+            assertEquals(Candidate.Source.FIRST_SENTENCE, c.first().source)
+            assertTrue(c.all { it.source != null })
+            // the source is no part of equality
+            assertEquals(c.first(), c.first().copy())
+        }
+    }
+
     @Test fun predictions() {
         for (r in listOf("ありが", "よろし", "けんきゅ", "しゅうしろ", "あ")) println("PRED $r -> ${conv.predictions(r).map { "${it.surface}(${it.fullReading})" }}")
         assertTrue(conv.predictions("ありが").any { it.fullReading!!.startsWith("ありがと") })

@@ -1,5 +1,6 @@
 package dev.flickime.engine
 
+import dev.flickime.engine.Candidate.Source as S
 import java.util.PriorityQueue
 
 class Converter(
@@ -636,18 +637,36 @@ class Converter(
         return out.map { it!! }
     }
 
+    /**
+     * One slot of the candidate list's plan: take up to [take] items from [source]'s bucket (counting every item
+     * the bucket hands out, also one already in the list), only if [ifTaken] has handed out at least one so far.
+     */
+    private data class Slot(val source: Candidate.Source, val take: Int = Int.MAX_VALUE, val ifTaken: Candidate.Source? = null)
+
+    /**
+     * The candidate list, in three steps:
+     *  1. buckets: each source of candidates as a lazy sequence (computed when its slot comes up; some look at
+     *     what is in the list by then), in its own order
+     *  2. the slot plan: which bucket fills the next places and how many, decided from the reading's state
+     *  3. assembly: the slots in order, skipping what is already listed; then learning moves picked candidates
+     *     forward among those of the same length ([reorder])
+     * A bucket that appears in several slots continues where it stopped (the dictionary predictions come once,
+     * at the first of their slots that is reached). Every candidate keeps its [Candidate.source].
+     */
     fun candidates(reading: String, context: String = "", limit: Int = 200): List<Candidate> {
         val n = reading.length
         if (n == 0) return emptyList()
         val out = LinkedHashMap<Pair<String, Int>, Candidate>()
-        fun add(c: Candidate) { if (out.size < limit && !c.surface.any { it == '\u3099' || it == '\u309a' || it == '゜' && c.surface.length > 1 }) out.putIfAbsent(c.surface to c.consumed, c) }
 
+        // ---- what the buckets and the plan are decided from
         val ranked = sentences(reading, context)
+        val kata = Kana.toKatakana(reading)
         // the reading itself (plain kana) is one press of Enter away, so the first slot goes to a real
         // conversion; the kana sentence follows it (log: one-action commits 97.1 -> 97.4 dev, 97.7 -> 98.7 test)
         val top = ranked.first()
-        val lead = if (top.surface == reading) ranked.firstOrNull { it.surface != reading && it.surface != Kana.toKatakana(reading) } ?: top else top
+        val lead = if (top.surface == reading) ranked.firstOrNull { it.surface != reading && it.surface != kata } ?: top else top
         val path = lead.segments
+        val multi = path.size >= 2
         // the bare kana reading has its own candidate further down; as a word it only wastes a bar slot
         val full = words(reading, limit).filter { it != reading }
         // The first candidate is what gets tapped without looking. When the reading itself is the best
@@ -661,21 +680,11 @@ class Converter(
             reading.length <= 2 -> top
             else -> null
         }
-        val firstSentence = kanaFirst ?: lead
-        add(Candidate(firstSentence.surface, n, Candidate.Kind.SENTENCE, firstSentence.segments))
-        // a ま ⇄ ゛ slip, repaired, right behind the best guess (only when it reads far better)
-        if (slipFixes) slipFix(reading)?.let { add(Candidate(it.surface, n, Candidate.Kind.WORD)) }
-        // English spelled in kana (いーえるあいふぁいぶ → eli5): right after the best guess when it takes
-        // two or more letters; a single letter name (あい → i) only after the words
         val spelled = LetterSpell.spell(reading)?.joinToString("")
-        if (spelled != null && spelled.length >= 2) {
-            add(Candidate(spelled, n, Candidate.Kind.ENGLISH)); add(Candidate(spelled.uppercase(), n, Candidate.Kind.ENGLISH))
-        }
-        // what the user has picked for this exact reading before, dictionary or not
-        history.picks(reading, 3).forEach { add(Candidate(it, n, Candidate.Kind.WORD)) }
         val preds = predictions(reading, context)
-        // other whole-sentence readings when the reading spans several words: zenz's top five in all
-        // (GLM loop of 11/29; with N-best 24: test one 98.0 -> 98.3, miss 1.1 -> 0.5)
+        val topIsKana = top.surface == reading || top.surface == kata
+        val tails = if (tailPredictions && tailPos != 0) tailCompletions(reading, context) else emptyList()
+
         // an alternative that only re-spells one-kana pieces of a sentence already shown (a particle / auxiliary
         // turned into a single kanji or katakana) is n-gram noise: it is skipped so the slots go to real variants
         fun trivialVariant(a: List<Pair<Int, String>>, b: List<Pair<Int, String>>): Boolean {
@@ -687,143 +696,184 @@ class Converter(
             }
             return diff
         }
-        // the last word of a longer reading (きょうはさぶえ → 今日はサブエージェント): its best completion
-        // comes behind one of the other ways to split the reading (they stay in reach for a partial commit),
-        // before the rest of the predictions, when it is two or more kana longer (one more kana saves no press)
-        // and the typed tail is no word, or the language model finds the completed word more common than its words
-        val tails = if (tailPredictions && tailPos != 0) tailCompletions(reading, context) else emptyList()
-        val tailFirstCands = if (predictionsFirst && path.size >= 2 && lm != null) tails.firstOrNull { t ->
-            val tail = reading.substring(t.start)
-            if (t.wordReading.length < tail.length + 2) return@firstOrNull false
-            val known = lm.unigram(t.word + '\u0001' + t.wordReading)
-            val exact = words(tail, 3)
-            if (exact.isEmpty()) known != null || history.count(t.wordReading, t.word) > 0
-            else known != null && known < exact.minOf { lm.unigram(it + '\u0001' + tail) ?: Int.MAX_VALUE } &&
-                exact.any { lm.knows(it + '\u0001' + tail) }
-        }?.let { tailCandidates(listOf(it), n) } ?: emptyList() else emptyList()
-        val deferredAlts = ArrayList<Candidate>()
-        fun addAltSentences(tailAfter: Int = -1) {
-            if (path.size < 2) return
-            val shown = ArrayList<List<Pair<Int, String>>>().apply { add(path) }
-            var k = 0
-            for (r in ranked.drop(1)) {
-                if (k >= 4) break
-                if (r === lead) continue
-                val seg = r.segments
-                if (altSkip && shown.any { trivialVariant(it, seg) }) { deferredAlts.add(Candidate(r.surface, n, Candidate.Kind.SENTENCE, seg)); continue }
-                shown.add(seg); k++
-                add(Candidate(r.surface, n, Candidate.Kind.SENTENCE, seg))
-                if (k == tailAfter) tailFirstCands.forEach { add(it) }
-            }
-        }
-        // nothing converts the reading (ありが, よろし): a word still being typed, so its two best completions
-        // come right after it; otherwise the reading is fully spelled and exact conversions come first
-        // (dictionary words the language model never saw are left for later: they are rarely what is being typed)
+        // dictionary words the language model never saw are rarely what is being typed
         fun plausible(p: Candidate) = lm == null || lm.knows(p.surface + '\u0001' + p.fullReading) ||
             history.count(p.fullReading!!, p.surface) > 0 || userDict.lookup(p.fullReading).any { w -> w.surface == p.surface }
-        if (top.surface == reading || top.surface == Kana.toKatakana(reading)) preds.filter(::plausible).take(2).forEach { add(it) }
-        // the kana itself (Enter commits it anyway) or the deferred leading conversion after those
-        if (lead !== top) {
-            val secondSentence = if (kanaFirst != null) lead else top
-            add(Candidate(secondSentence.surface, n, Candidate.Kind.SENTENCE, secondSentence.segments))
-            if (kanaFirst != null && kanaFirst !== top && kanaFirst.surface != reading) {
-                add(Candidate(top.surface, n, Candidate.Kind.SENTENCE, top.segments))
+        fun sentence(s: Sentence) = Candidate(s.surface, n, Candidate.Kind.SENTENCE, s.segments)
+        val deferredAlts = ArrayList<Candidate>()
+
+        // ---- 1. buckets
+        val buckets: Map<Candidate.Source, Sequence<Candidate>> = mapOf(
+            S.FIRST_SENTENCE to sequence { yield(sentence(kanaFirst ?: lead)) },
+            // a ま ⇄ ゛ slip, repaired (only when it reads far better)
+            S.REPAIR to sequence { if (slipFixes) slipFix(reading)?.let { yield(Candidate(it.surface, n, Candidate.Kind.WORD)) } },
+            // English spelled in kana (いーえるあいふぁいぶ → eli5)
+            S.LETTERS to sequence { if (spelled != null) { yield(Candidate(spelled, n, Candidate.Kind.ENGLISH)); yield(Candidate(spelled.uppercase(), n, Candidate.Kind.ENGLISH)) } },
+            // what the user has picked for this exact reading before, dictionary or not
+            S.HISTORY_PICK to sequence { history.picks(reading, 3).forEach { yield(Candidate(it, n, Candidate.Kind.WORD)) } },
+            // nothing converts the reading (ありが, よろし): a word still being typed, so its best completions
+            S.TYPING_PRED to preds.asSequence().filter(::plausible),
+            // the kana itself (Enter commits it anyway) or the deferred leading conversion
+            S.SECOND_SENTENCE to sequence {
+                yield(sentence(if (kanaFirst != null) lead else top))
+                if (kanaFirst != null && kanaFirst !== top && kanaFirst.surface != reading) yield(sentence(top))
+            },
+            // the runner-up sentence when it is nearly as likely as the best one: a likelier pick than a partial commit
+            S.RUNNER_UP to sequence {
+                val second = ranked.firstOrNull { it !== lead && it.surface != reading && it.surface != kata && !(altSkip && trivialVariant(path, it.segments)) }
+                if (second != null && closeRunnerUp(lead, second)) yield(sentence(second))
+            },
+            // typed on past one word: the first word of the best split (what a partial commit takes), then the first
+            // word the next best sentences start with instead (another spelling or split) when it spans two kana or
+            // more (a one-kana difference is mostly a particle turned into a kanji)
+            S.FIRST_WORD to sequence {
+                val (l, w) = path.first()
+                if (l >= n) return@sequence
+                yield(Candidate(w, l, Candidate.Kind.WORD))
+                for (r in ranked.take(5)) {
+                    if (r === lead || r.segments.size < 2) continue
+                    val (l2, w2) = r.segments.first()
+                    if (l2 < 2 || l2 >= n || (l2 == l && w2 == w) || w2 == reading.substring(0, l2) || out.containsKey(w2 to l2)) continue
+                    yield(Candidate(w2, l2, Candidate.Kind.WORD))
+                }
+            },
+            // split into several words although the reading as a whole is no word, and a word starts with all of it:
+            // most likely a long word still being typed (けいたいでん on the way to 携帯電話). When the reading is a
+            // word too, only completions the language model finds more common than any of its first three words
+            S.LONG_WORD_PRED to sequence {
+                if (full.isEmpty()) yieldAll(preds.filter(::plausible))
+                else if (lm != null) {
+                    val exact = full.take(3).minOf { lm.unigram(it + '\u0001' + reading) ?: Int.MAX_VALUE }
+                    yieldAll(preds.filter { p -> (lm.unigram(p.surface + '\u0001' + p.fullReading) ?: Int.MAX_VALUE) < exact })
+                }
+            },
+            // the reading as a whole is a word, but the best guess splits it
+            S.WHOLE_WORD to full.asSequence().take(1).map { Candidate(it, n, Candidate.Kind.WORD) },
+            // other whole-sentence readings: zenz's top five in all (GLM loop of 11/29; N-best 24: test one 98.0 -> 98.3);
+            // trivial variants of one already shown wait until the very end
+            S.ALT_SENTENCE to sequence {
+                val shown = ArrayList<List<Pair<Int, String>>>().apply { add(path) }
+                var k = 0
+                for (r in ranked.drop(1)) {
+                    if (k >= 4) break
+                    if (r === lead) continue
+                    val seg = r.segments
+                    if (altSkip && shown.any { trivialVariant(it, seg) }) { deferredAlts.add(sentence(r)); continue }
+                    shown.add(seg); k++
+                    yield(sentence(r))
+                }
+            },
+            // the last word of a longer reading completed (きょうはさぶえ → 今日はサブエージェント), when it is two
+            // or more kana longer (one more kana saves no press) and the typed tail is no word, or the language model
+            // finds the completed word more common than its words
+            S.TAIL_FIRST to sequence {
+                if (!(predictionsFirst && multi && lm != null)) return@sequence
+                val t = tails.firstOrNull { t ->
+                    val tail = reading.substring(t.start)
+                    if (t.wordReading.length < tail.length + 2) return@firstOrNull false
+                    val known = lm.unigram(t.word + '\u0001' + t.wordReading)
+                    val exact = words(tail, 3)
+                    if (exact.isEmpty()) known != null || history.count(t.wordReading, t.word) > 0
+                    else known != null && known < exact.minOf { lm.unigram(it + '\u0001' + tail) ?: Int.MAX_VALUE } &&
+                        exact.any { lm.knows(it + '\u0001' + tail) }
+                } ?: return@sequence
+                yieldAll(tailCandidates(listOf(t), n))
+            },
+            S.OWN_PRED to preds.asSequence().filter { history.count(it.fullReading!!, it.surface) > 0 || userDict.lookup(it.fullReading).any { w -> w.surface == it.surface } },
+            S.DICT_PRED to preds.asSequence(),
+            // the best sentences with one word converted differently, for when only that word is wrong
+            S.RECONVERT to sequence {
+                val from = listOf(lead) + ranked.filter { it !== lead && it.surface != reading && it.surface != kata }.take(reconvertFrom - 1)
+                yieldAll(reconversions(reading, from).take(reconvertTake).map(::sentence))
+            },
+            // one-kana words of the lead left in kana, so particles turned kanji stay reachable
+            S.PARTICLE_KANA to sequence { if (particleVariant != null && particleVariant.surface != reading) yield(sentence(particleVariant)) },
+            S.EXACT_WORD to full.asSequence().map { Candidate(it, n, Candidate.Kind.WORD) },
+            S.ENGLISH to english[reading].orEmpty().asSequence().map { Candidate(it, n, Candidate.Kind.ENGLISH) },
+            S.SYMBOL to symbols[reading].orEmpty().asSequence().map { Candidate(it, n, Candidate.Kind.SYMBOL) },
+            S.SINGLE_KANJI to sequence { kanjiOf(reading).forEach { yield(Candidate(it, n, Candidate.Kind.WORD)) } },
+            S.TAIL_PRED to sequence { yieldAll(tailCandidates(tails, n)) },
+            S.KANA to sequenceOf(Candidate(reading, n, Candidate.Kind.KANA), Candidate(kata, n, Candidate.Kind.KANA)),
+            // the first segment of the best path, then other prefixes (longest first)
+            S.PREFIX to sequence {
+                val firstLen = path.firstOrNull()?.first ?: n
+                if (firstLen < n) path.firstOrNull()?.let { yield(Candidate(it.second, firstLen, Candidate.Kind.WORD)) }
+                val prefixLens = buildList {
+                    if (firstLen < n) add(firstLen)
+                    for (l in minOf(n - 1, dict.maxReadingLen) downTo 1) if (l != firstLen) add(l)
+                }
+                for ((idx, l) in prefixLens.withIndex()) {
+                    val r = reading.substring(0, l)
+                    words(r, if (idx == 0) 12 else 4).forEach { yield(Candidate(it, l, Candidate.Kind.WORD)) }
+                    english[r]?.forEach { yield(Candidate(it, l, Candidate.Kind.ENGLISH)) }
+                    if (idx == 0) symbols[r]?.take(8)?.forEach { yield(Candidate(it, l, Candidate.Kind.SYMBOL)) }
+                }
+            },
+            S.DEFERRED_ALT to sequence { yieldAll(deferredAlts) },
+        )
+
+        // ---- 2. the slot plan
+        val plan = buildList {
+            add(Slot(S.FIRST_SENTENCE))
+            add(Slot(S.REPAIR))
+            // two or more letters: right after the best guess; a single letter name (あい → i) only after the words
+            if (spelled != null && spelled.length >= 2) add(Slot(S.LETTERS))
+            add(Slot(S.HISTORY_PICK))
+            // a word still being typed: its two best completions next; otherwise exact conversions come first
+            if (topIsKana) add(Slot(S.TYPING_PRED, 2))
+            if (lead !== top) add(Slot(S.SECOND_SENTENCE))
+            if (path.size >= firstWordMinWords) {
+                add(Slot(S.RUNNER_UP))
+                add(Slot(S.FIRST_WORD, 1 + altFirstWords))
+            }
+            if (predictionsFirst && multi) add(Slot(S.LONG_WORD_PRED, if (full.isEmpty()) Int.MAX_VALUE else 1))
+            if (multi) {
+                add(Slot(S.WHOLE_WORD))
+                // one other way to split the reading (in reach for a partial commit), then the completed last word
+                add(Slot(S.ALT_SENTENCE, 1))
+                add(Slot(S.TAIL_FIRST, ifTaken = S.ALT_SENTENCE))
+                add(Slot(S.ALT_SENTENCE))
+            }
+            add(Slot(S.OWN_PRED))
+            // while typing several words, predictions matter more than the exact words of the whole reading
+            if (predictionsFirst && multi) add(Slot(S.DICT_PRED))
+            if (multi && reconvertTake > 0) add(Slot(S.RECONVERT))
+            add(Slot(S.PARTICLE_KANA))
+            // from three chars on, exact words deserve the slots before the guesses (word#4 answers like 気体/以降);
+            // one- and two-char states keep predictions closer for ksr
+            val predAt = if (n >= 3) 3 else 2
+            for (i in full.indices) {
+                add(Slot(S.EXACT_WORD, 1))
+                if (i == 1) add(Slot(S.ENGLISH))
+                if (i == predAt) add(Slot(S.DICT_PRED))
+                if (i == 3) add(Slot(S.SYMBOL, 6))
+            }
+            add(Slot(S.ENGLISH))
+            add(Slot(S.SYMBOL))
+            add(Slot(S.SINGLE_KANJI))
+            if (spelled != null && spelled.length == 1) add(Slot(S.LETTERS))
+            add(Slot(S.DICT_PRED))
+            if (tailPos == 1) add(Slot(S.TAIL_PRED))
+            add(Slot(S.KANA))
+            if (tailPos == 2) add(Slot(S.TAIL_PRED))
+            add(Slot(S.PREFIX))
+            add(Slot(S.DEFERRED_ALT))
+        }
+
+        // ---- 3. assembly
+        val iters = HashMap<Candidate.Source, Iterator<Candidate>>()
+        val handedOut = HashMap<Candidate.Source, Int>()
+        for (slot in plan) {
+            if (slot.ifTaken != null && (handedOut[slot.ifTaken] ?: 0) == 0) continue
+            val it = iters.getOrPut(slot.source) { buckets.getValue(slot.source).iterator() }
+            var taken = 0
+            while (taken < slot.take && it.hasNext()) {
+                val c = it.next(); taken++
+                handedOut[slot.source] = (handedOut[slot.source] ?: 0) + 1
+                if (out.size < limit && !c.surface.any { ch -> ch == '゙' || ch == '゚' || ch == '゜' && c.surface.length > 1 } &&
+                    out.putIfAbsent(c.surface to c.consumed, c) == null) c.source = slot.source
             }
         }
-        // typed on past one word (three or more words in the best split): its first word is what a
-        // partial commit takes; keep it within reach, right behind the best sentence
-        fun addFirstWords() {
-            if (path.size < firstWordMinWords) return
-            val (l, w) = path.first()
-            if (l >= n) return
-            add(Candidate(w, l, Candidate.Kind.WORD))
-            // then the first word the next best sentences start with instead (another spelling or another split),
-            // when it spans two kana or more (a one-kana difference is mostly a particle turned into a kanji)
-            var k = 0
-            for (r in ranked.take(5)) {
-                if (k >= altFirstWords) break
-                if (r === lead || r.segments.size < 2) continue
-                val (l2, w2) = r.segments.first()
-                if (l2 < 2 || l2 >= n || (l2 == l && w2 == w) || w2 == reading.substring(0, l2) || out.containsKey(w2 to l2)) continue
-                add(Candidate(w2, l2, Candidate.Kind.WORD)); k++
-            }
-        }
-        // ... unless the runner-up sentence is nearly as likely as the best one: then it is a likelier pick than
-        // a partial commit and keeps the place right behind the best sentence
-        if (path.size >= firstWordMinWords) {
-            val kata = Kana.toKatakana(reading)
-            val second = ranked.firstOrNull { it !== lead && it.surface != reading && it.surface != kata && !(altSkip && trivialVariant(path, it.segments)) }
-            if (second != null && closeRunnerUp(lead, second)) add(Candidate(second.surface, n, Candidate.Kind.SENTENCE, second.segments))
-        }
-        addFirstWords()
-        // split into several words although the reading as a whole is no word, and a word starts with all of it:
-        // most likely a long word still being typed (けいたいでん on the way to 携帯電話), so its completions
-        // come before the other ways to split it. When the reading is a word too, only the best completion, and
-        // only if the language model finds it more common than any of the reading's first three words (the split
-        // already says that word is unlikely); the other splits keep the rest of the bar
-        if (predictionsFirst && path.size >= 2) {
-            if (full.isEmpty()) preds.filter(::plausible).forEach { add(it) }
-            else if (lm != null) {
-                val exact = full.take(3).minOf { lm.unigram(it + '\u0001' + reading) ?: Int.MAX_VALUE }
-                preds.filter { p -> (lm.unigram(p.surface + '\u0001' + p.fullReading) ?: Int.MAX_VALUE) < exact }.take(1).forEach { add(it) }
-            }
-        }
-        // the reading as a whole is a word, but the best guess splits it: that word before the other splits
-        if (path.size >= 2) full.firstOrNull()?.let { add(Candidate(it, n, Candidate.Kind.WORD)) }
-        addAltSentences(1)
-
-        val own = preds.filter { history.count(it.fullReading!!, it.surface) > 0 || userDict.lookup(it.fullReading).any { w -> w.surface == it.surface } }
-        own.forEach { add(it) }
-        var predsAdded = false
-        fun addDictPredictions() { if (predsAdded) return; predsAdded = true; preds.forEach { add(it) } }
-        // while typing several words, predictions matter more than other ways to split what is typed
-        if (predictionsFirst && path.size >= 2) addDictPredictions()
-        // the best sentences with one word converted differently, for when only that word is wrong
-        if (path.size >= 2 && reconvertTake > 0) {
-            val from = listOf(lead) + ranked.filter { it !== lead && it.surface != reading && it.surface != Kana.toKatakana(reading) }.take(reconvertFrom - 1)
-            reconversions(reading, from).take(reconvertTake).forEach { add(Candidate(it.surface, n, Candidate.Kind.SENTENCE, it.segments)) }
-        }
-        // one-kana words of the lead left in kana, kept behind reconversions so particles turned kanji stay reachable
-        if (particleVariant != null && particleVariant.surface != reading) {
-            add(Candidate(particleVariant.surface, n, Candidate.Kind.SENTENCE, particleVariant.segments))
-        }
-
-        val en = english[reading].orEmpty()
-        val sym = symbols[reading].orEmpty()
-        // from three chars on, exact words deserve the slots before the guesses (word#4 answers
-        // like 気体/以降); one- and two-char states keep predictions closer for ksr
-        val predAt = if (n >= 3) 3 else 2
-        full.forEachIndexed { i, s ->
-            add(Candidate(s, n, Candidate.Kind.WORD))
-            if (i == 1) en.forEach { add(Candidate(it, n, Candidate.Kind.ENGLISH)) }
-            if (i == predAt) addDictPredictions()
-            if (i == 3) sym.take(6).forEach { add(Candidate(it, n, Candidate.Kind.SYMBOL)) }
-        }
-        en.forEach { add(Candidate(it, n, Candidate.Kind.ENGLISH)) }
-        sym.forEach { add(Candidate(it, n, Candidate.Kind.SYMBOL)) }
-        kanjiOf(reading).forEach { add(Candidate(it, n, Candidate.Kind.WORD)) }
-        if (spelled != null && spelled.length == 1) { add(Candidate(spelled, n, Candidate.Kind.ENGLISH)); add(Candidate(spelled.uppercase(), n, Candidate.Kind.ENGLISH)) }
-        addDictPredictions()
-        if (tailPos == 1) tailCandidates(tails, n).forEach { add(it) }
-
-        // first segment of the best path, then other prefixes (longest first)
-        val firstLen = path.firstOrNull()?.first ?: n
-        val prefixLens = buildList {
-            if (firstLen < n) add(firstLen)
-            for (l in minOf(n - 1, dict.maxReadingLen) downTo 1) if (l != firstLen) add(l)
-        }
-        add(Candidate(reading, n, Candidate.Kind.KANA))
-        add(Candidate(Kana.toKatakana(reading), n, Candidate.Kind.KANA))
-        if (tailPos == 2) tailCandidates(tails, n).forEach { add(it) }
-        if (firstLen < n) path.firstOrNull()?.let { add(Candidate(it.second, firstLen, Candidate.Kind.WORD)) }
-        for ((idx, l) in prefixLens.withIndex()) {
-            val r = reading.substring(0, l)
-            val ws = words(r, if (idx == 0) 12 else 4)
-            ws.forEach { add(Candidate(it, l, Candidate.Kind.WORD)) }
-            english[r]?.forEach { add(Candidate(it, l, Candidate.Kind.ENGLISH)) }
-            if (idx == 0) symbols[r]?.take(8)?.forEach { add(Candidate(it, l, Candidate.Kind.SYMBOL)) }
-        }
-        deferredAlts.forEach { add(it) }
         return reorder(out.values.toList(), reading)
     }
 

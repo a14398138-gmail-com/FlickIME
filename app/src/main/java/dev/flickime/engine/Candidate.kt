@@ -11,4 +11,17 @@ data class Candidate(
     val fullReading: String? = null,
 ) {
     enum class Kind { SENTENCE, WORD, PREDICTION, ENGLISH, SYMBOL, KANA }
+
+    /**
+     * Which part of [Converter.candidates] put it in the list (set there; null elsewhere). Only for evaluation
+     * details and debugging: kept out of equals / copy, so it never changes how candidates compare.
+     */
+    var source: Source? = null
+
+    /** The buckets [Converter.candidates] fills the list from (see its slot plan). */
+    enum class Source {
+        FIRST_SENTENCE, REPAIR, LETTERS, HISTORY_PICK, TYPING_PRED, SECOND_SENTENCE, RUNNER_UP, FIRST_WORD,
+        LONG_WORD_PRED, WHOLE_WORD, ALT_SENTENCE, TAIL_FIRST, OWN_PRED, DICT_PRED, RECONVERT, PARTICLE_KANA,
+        EXACT_WORD, ENGLISH, SYMBOL, SINGLE_KANJI, TAIL_PRED, KANA, PREFIX, DEFERRED_ALT,
+    }
 }
