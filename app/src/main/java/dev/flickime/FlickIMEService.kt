@@ -269,7 +269,8 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
             })
             return
         }
-        val sorted = clipHistory.clips.sortedWith(compareByDescending<ClipItem> { it.pinned }.thenByDescending { it.time })
+        // newest copies on top, pinned items at the bottom (at the author's request)
+        val sorted = clipHistory.clips.sortedWith(compareBy<ClipItem> { it.pinned }.thenByDescending { it.time })
         for (item in sorted) {
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL

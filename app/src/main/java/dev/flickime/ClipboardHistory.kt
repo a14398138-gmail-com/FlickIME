@@ -9,7 +9,7 @@ import java.util.concurrent.Executor
 
 /**
  * What the user copied (the 📋 panel's data): follows the system clipboard, keeps the history (pinned items
- * first in the panel), saves it off the main thread, and pastes. [onChanged] runs on the main thread after
+ * last in the panel), saves it off the main thread, and pastes. [onChanged] runs on the main thread after
  * something new was copied.
  */
 class ClipboardHistory(private val context: Context, private val io: Executor, private val main: Handler, private val onChanged: () -> Unit) {
