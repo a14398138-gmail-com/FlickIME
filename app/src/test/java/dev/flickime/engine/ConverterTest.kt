@@ -12,8 +12,9 @@ class ConverterTest {
     private fun map(name: String) = RandomAccessFile(File(assets, name), "r").use {
         it.channel.map(FileChannel.MapMode.READ_ONLY, 0, it.length())
     }
+    private val dict by lazy { Dictionary(map("dict.bin"), map("conn.bin")) }
     private val conv by lazy {
-        Converter(Dictionary(map("dict.bin"), map("conn.bin")), Kana.parseTable(File(assets, "en.tsv").readText()), Kana.parseTable(File(assets, "symbols.tsv").readText()),
+        Converter(dict, Kana.parseTable(File(assets, "en.tsv").readText()), Kana.parseTable(File(assets, "symbols.tsv").readText()),
             lm = LanguageModel(RandomAccessFile(File(assets, "lm.bin"), "r").use { it.channel.map(FileChannel.MapMode.READ_ONLY, 0, it.length()) }),
             predictIds = File(assets, "predict_ids.txt").readText().trim().split(' ').map { it.toInt() }.toSet())
             .also { it.singleKanji = singleKanjiTable(File(assets, "single_kanji.tsv").readText()) }
@@ -269,5 +270,58 @@ class ConverterTest {
         // one- and two-kana readings where the n-gram model prefers the plain kana keep it first
         assertEquals("で", top("で"))
         assertEquals("と", top("と"))
+    }
+
+    @Test fun dictionaryEntryMatchesExactSurface() {
+        val w = dict.entry("わたしはがくせいです", 0, 3, "私")
+        assertTrue(w >= 0 && dict.surface(w) == "私")
+        val s = dict.entry("わたしはがくせいです", 4, 4, "学生")
+        assertTrue(s >= 0 && dict.surface(s) == "学生")
+        assertEquals(-1, dict.entry("わたしはがくせいです", 0, 3, "存在しない"))
+        assertEquals(-1, dict.entry("zzz", 0, 3, "zzz"))
+    }
+
+    @Test fun sameSplitBudgetAndBrokenAlternativesStayDeferred() {
+        conv.history.clear()
+        val readings = listOf("わたしはがくせいです", "きょうはいいてんきですね")
+        var sawDeferredSameSplit = false
+        try {
+            for (r in readings) {
+                val base = conv.candidates(r)
+                assertTrue(base.all { it.source != null })
+                conv.singleSegmentCharBudget = Int.MAX_VALUE
+                val unbudgeted = conv.candidates(r)
+                conv.singleSegmentCharBudget = 1
+                val tight = conv.candidates(r)
+                // deferred alternatives stay reachable at the end rather than being dropped
+                assertTrue(
+                    tight.map { it.surface to it.consumed }.toSet()
+                        .containsAll(unbudgeted.map { it.surface to it.consumed }.toSet()),
+                )
+                val leadSplit = unbudgeted.first { it.kind == Candidate.Kind.SENTENCE }.segments?.map { it.first } ?: continue
+                val primeSources = setOf(Candidate.Source.RUNNER_UP, Candidate.Source.ALT_SENTENCE)
+                val sameSplitPrimeUnbudgeted = unbudgeted.filter {
+                    it.source in primeSources && it.segments?.map { s -> s.first } == leadSplit
+                }
+                val sameSplitPrimeTight = tight.filter {
+                    it.source in primeSources && it.segments?.map { s -> s.first } == leadSplit
+                }
+                if (sameSplitPrimeUnbudgeted.size >= 2) {
+                    assertEquals(1, sameSplitPrimeTight.size)
+                    assertEquals(sameSplitPrimeUnbudgeted.first().surface, sameSplitPrimeTight.first().surface)
+                    val firstAltIdx = tight.indexOfFirst { it.source in primeSources }
+                    assertTrue(firstAltIdx >= 0)
+                    assertTrue(sameSplitPrimeUnbudgeted.drop(1).all { extra ->
+                        val idx = tight.indexOfFirst { it.surface == extra.surface && it.consumed == extra.consumed }
+                        idx > firstAltIdx && tight[idx].source !in primeSources
+                    })
+                    assertTrue(tight.any { it.source == Candidate.Source.DEFERRED_ALT })
+                    sawDeferredSameSplit = true
+                }
+            }
+            assertTrue(sawDeferredSameSplit)
+        } finally {
+            conv.singleSegmentCharBudget = 10
+        }
     }
 }

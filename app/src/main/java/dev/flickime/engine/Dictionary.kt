@@ -136,6 +136,28 @@ class Dictionary(dictBuf: ByteBuffer, connBuf: ByteBuffer) {
         return d.getInt(entryStartBase + 4 * idx) until d.getInt(entryStartBase + 4 * (idx + 1))
     }
 
+    /**
+     * Index of the cheapest entry for key[from, from+len) whose surface is [surface], or -1. Entries are
+     * cost-sorted per reading, so the first match is the cheapest; the surface is compared in the buffer
+     * (no String allocation), which keeps this usable on the typing path.
+     */
+    fun entry(key: CharSequence, from: Int, len: Int, surface: String): Int {
+        val idx = findReading(key, from, len)
+        if (idx < 0) return -1
+        val s = d.getInt(entryStartBase + 4 * idx)
+        val e = d.getInt(entryStartBase + 4 * (idx + 1))
+        for (i in s until e) {
+            val p = entriesBase + 12 * i
+            val so = d.getInt(p)
+            val sl = d.getShort(p + 4).toInt() and 0xFFFF
+            if (sl != surface.length) continue
+            var ok = true
+            for (k in 0 until sl) if (d.getChar(surfaceCharsBase + 2 * (so + k)) != surface[k]) { ok = false; break }
+            if (ok) return i
+        }
+        return -1
+    }
+
     fun lid(i: Int) = d.getShort(entriesBase + 12 * i + 6).toInt()
     fun rid(i: Int) = d.getShort(entriesBase + 12 * i + 8).toInt()
     fun cost(i: Int) = d.getShort(entriesBase + 12 * i + 10).toInt()

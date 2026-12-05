@@ -6,7 +6,7 @@
 - FlickIME は作者 1 人（POCO F7）だけが使う、Android 用の日本語フリック IME。
 - 依頼ごとに次の流れで進めている:
   1. 変更する
-  2. `app/build.gradle.kts` の versionCode / versionName を 1 つ上げる（いまは 1.14）
+  2. `app/build.gradle.kts` の versionCode / versionName を 1 つ上げる（いまは 1.15）
   3. `./gradlew -q testDebugUnitTest assembleDebug` でテストとビルドを通す
   4. コミットして main に push する
   5. APK を作者に渡す
@@ -14,7 +14,22 @@
 - コミットメッセージは英語で書き、末尾に作業したモデルの Co-Authored-By 行を付ける。
 - `eval/`、`out/`、作者のログ（*.jsonl / *.txt）、ツイートで学習したモデルは、作者の私的なデータ。コミットにも返答にも書き写さない。
 
-## ここから再開する（12/05 朝、Claude Code が検証して書いた）
+## 1.15（12/05、GitHub main に push 済み）
+- **採用して統合（DeepSeek V4.1 Flash Free が実装、zenz あり `dev` / `test` で検証）:**
+  - **調査 9（同じ区切りの文字数予算＋別の 1 語目を接戦時のみ先に出す）:** 同じ区切り方をする別の文は 1 つ目だけ無条件で残し、続く同区切り候補は累計文字数予算（`singleSegmentCharBudget = 10`）を超えると末尾（`DEFERRED_ALT`）へ回す（`ALT_SENTENCE` の上位枠を別区切りや予測に空ける）。あわせて `RUNNER_UP` の `closeSecond` 判定を共通化し、接戦でないときの別の 1 語目も末尾へ回す。
+    - 単体（zenz あり dev）: `log one 94.8 → 94.9%`、`taps 1.20 → 1.19`、`miss 1.8 → 1.6%`、`part vis=33.3%`（維持）／`AJIMEE one=87.5%`・`top1=84.8%`／口語 `100% / 93.5%`／`ksr=6.4%`／`KANAFIRST first=86.3% wrong=52`。
+  - **調査 10（品詞のつながり＝構造コストで崩れた別の文を末尾へ回す）:** `Dictionary.entry()` でアロケーションなしに辞書引きし、先頭文より BOS/EOS 込みの接続コスト合計が `ALT_STRUCTURE_GAP`（`1500`）より大きく悪い別の文を末尾（`DEFERRED_ALT`）へ回す（削除はしないので `miss` は増えず、学習済み表記や辞書外語を含む文は除外しない）。
+    - 単体（zenz あり dev）: `log one 94.8 → 94.9%`、`vis 93.0 → 93.1%`、`mrr 0.893 → 0.894`、`part vis=33.3%`（維持）／`AJIMEE one=88.0%`・`top1=84.8%`／口語 `100% / 93.5%`／`ksr=6.5%`／`KANAFIRST first=86.3% wrong=52`。
+- **1.15 統合版（調査 9 + 10、zenz-tweets.gguf・zenz あり）の数値（これを基準値にする）:**
+  - **dev（vs 1.14 `3399290`）:** `log all=830 one=95.1%`（`94.8%`, +0.3 pt。単体各 `94.9%` から相乗で初の 95% 台）`taps=1.19`（`1.20`）`vis=93.3%`（`93.0%`）`top1=85.3%` `mrr=0.894`（`0.893`）`miss=1.6%`（`1.8%`）`part vis=33.3%`（維持）／`AJIMEE one=87.5%`（`88.0%`）・`top1=84.8%`・`miss=6.6%`（`7.1%`）／口語 `one=100.0%`・`top1=93.5%`／`PREDEVAL ksr=6.5%`（`6.3%`）・`ksr_new=2.3%`（`2.1%`）・`conv1=67.7%`／`KANAFIRST first=86.3% wrong=52`。
+  - **test（1 回のみ計測）:** `log all=830 one=94.7% taps=1.15 vis=93.1% top1=85.3% mrr=0.894 miss=1.6% / part vis=23.1%`／`AJIMEE one=87.5% top1=84.8% miss=6.6%`／口語 `one=100.0% top1=93.5%`／`PREDEVAL targets=487 ksr=11.9% ksr_new=3.3% conv1=71.7%`／`KANAFIRST all=804 first=87.9% wrong=40`。
+- **不採用とした検証（調査 5: zenz 分岐生成、`exp/i5-zenz-branch`、Opus 5.5 + Gemini で実装・検証）:**
+  - `zenz_jni.cpp` に KV 共有の分岐バッチ生成（`nativeGenerateBranches`）を実装し、`N=4, ratio=0.1` の上限診断で `log dev`（非部分確定 583 件）の `ONLY_BRANCH=7`（すべて `R1`、最大 +0.5 pt）、`AJIMEE` で +2 件を確認。最良設定（`N=1, ratio=0.25, penalty=0`）は `AJIMEE one 88.0 → 88.5%`・`top1 84.8 → 85.4%`・`taps 1.20 → 1.16`・`miss 1.8 → 1.5%`・遅延 ~1.0x まで改善したものの、`log one` が `94.8%` から上がらず、`part vis` が `33.3 → 25.9%`（`RUNNER_UP` 割り込みで 2 件後退）に下がったため不採用。
+- **次にやること:**
+  1. 実機で 1.15（および 1.11 以降の再変換・クリップボード・今回の別候補整理）を確かめる。
+  2. 下の「他の OSS IME から」の残り（7、8、11）、および `FlickIMEService.kt` の画面組み立て・パネル分割。
+
+## これ以前の経緯（1.12〜1.14、12/05 朝）
 - **main の状態:** GitHub の 1.10（`8fb3353`）の上に、ローカルだけのコミットが 7 つ（push していない。この PC には GitHub のサインインが無い）。下の 4 つのあと、5. 12/05 の検証結果の HANDOFF、6. w3 の変更、7. **1.12**（w3 を作者の判断で採用、版と HANDOFF）。
   1. `64de639` GOAL_opencode.md の反省（§6 任せ方の注意）
   2. `911430a` 12/04 夕方の引き継ぎ
@@ -110,12 +125,12 @@ ksr について（12/04 に調べた）:
 2. 部分確定の 1 語目を、全部の N-best と後ろ向き Viterbi のコスト β（その語で始まる最良の文）で選ぶ（Mozc `InsertCandidatesForRealtimeWithCandidateChecker` の FIRST_INNER_SEGMENT、`dictionary_predictor.cc` の CalculatePrefixPenalty、azooKey `KanaKanjiConverter.swift` の firstClauseResults）。区切りの学習は Mozc `rewriter/user_boundary_history_rewriter.cc`。→ w3 に渡した。
 3. 1 文字のかなと機能語は、文脈なしでは学習しない（Mozc `rewriter/user_segment_history_rewriter.cc` の GetScore / RememberFirstCandidate、azooKey `DicdataStore.swift` の needWValueMemory）。機能語は Mozc `data/rules/pos_matcher_rule.def` の Functional。評価器の学習をアプリと揃えてから測る。
 4. 区切りごとのひらがなの形も候補に入れる（Mozc InsertDummyCandidates）。「機能語を全部かなにした最良の文」を 1 本足して zenz に選ばせる。物差しの案 kana-fn: 正解の機能語がかななのに 1 番目では漢字になっている変換の割合。→ w5 に渡した。
-5. zenz が迷った位置から別の文を作る（azooKey `ZenzCandidateEvaluator.swift` の evaluateAsIs → `zenzai.swift` → `FullInputProcessingWithPrefixConstraint.swift`。上位トークンの確率比 0.25 / 0.5）。JNI に「2 位トークンの位置とバイト列」を返す関数を足す必要がある。工数大。
+5. ~~zenz が迷った位置から別の文を作る（azooKey `ZenzCandidateEvaluator.swift` の evaluateAsIs → `zenzai.swift` → `FullInputProcessingWithPrefixConstraint.swift`。上位トークンの確率比 0.25 / 0.5）。~~ → 検証後不採用（`exp/i5-zenz-branch`: `N=1, ratio=0.25` で `AJIMEE +0.5 pt`・`taps 1.20→1.16` だが `log one=94.8%` 横ばい・`part vis 33.3→25.9%`）。
 6. 助詞を省いた言い方のつながりのボーナス（Mozc `converter/caching_connector.h` の ApplyBonus、既定 1000）。→ w6。
 7. zenz で次に打つかなを予測する（azooKey `ZenzInputTextGenerator.swift`、zenz-v3 のみ）。速さとノイズに注意。
 8. 確定直後の次の語（ゼロクエリ、Mozc `user_history_predictor.cc` の LookupEntry、1 語に最大 6 個）。測るには PredEval に「空の読みで候補をタップ」を足す必要がある。作者は助詞の末尾予測を切っているので、助詞は出さない。
-9. 区切り方が最良の文と同じ別の文は、文字数の予算内だけバーに出す（Mozc の kSingleSegmentCharCoverage=12）。評価器のバー幅の物差しを持ち込まないこと。
-10. 品詞の組み合わせで崩れた候補を落とす（Mozc `converter/candidate_filter.cc`: 接頭詞と後ろの語の不一致、音便と後ろの語の不一致、コスト差 6907 超かつ構造コスト 1151 超）。
+9. ~~区切り方が最良の文と同じ別の文は、文字数の予算内だけバーに出す（Mozc の kSingleSegmentCharCoverage=12）。~~ → **1.15 で採用済み**（`singleSegmentCharBudget = 10`＋非接戦時の別 1 語目後回し）。
+10. ~~品詞の組み合わせで崩れた候補を落とす（Mozc `converter/candidate_filter.cc`: 接頭詞と後ろの語の不一致、音便と後ろの語の不一致、コスト差 6907 超かつ構造コスト 1151 超）。~~ → **1.15 で採用済み**（`ALT_STRUCTURE_GAP = 1500` で末尾 `DEFERRED_ALT` へ移動）。
 11. 以前の調査から: 学習の日数減衰（azooKey `LearningMemory.swift`）、出したのに選ばれない予測を引っ込める（Mozc MaybeRemoveUnselectedHistory）、zenz の推論の打ち切りと休止（Karukan）。zenz の再ランクで学習語を下げない（azooKey learningPriority）は、12/04 のログでは効く余地が 2 件しかなかった。
 - ライセンス: Mozc は BSD-3、azooKey と akaza は MIT、karukan は Apache-2.0、libkkc は GPL-3.0（考え方だけ使う）。考え方を自分で実装し直すだけなら条件はかからない。
 

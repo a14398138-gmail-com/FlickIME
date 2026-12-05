@@ -613,6 +613,24 @@ class Converter(
     }
 
     /**
+     * Sum of the dictionary's connection costs for the words of [segs] (BOS and EOS included), or null when a
+     * piece is not a dictionary word (kana / user word / zenz alignment), where the POS chain cannot be judged.
+     * Comparing it with the leading conversion's is how [candidates] spots a structurally broken alternative.
+     */
+    private fun structureCost(reading: String, segs: List<Pair<Int, String>>): Int? {
+        var off = 0; var prevRid = -1; var sum = 0
+        for ((len, surf) in segs) {
+            val e = dict.entry(reading, off, len, surf)
+            if (e < 0) return null
+            val lid = dict.lid(e)
+            sum += if (prevRid < 0) dict.connection(0, lid) else dict.connection(prevRid, lid)
+            prevRid = dict.rid(e); off += len
+        }
+        if (prevRid < 0 || off != reading.length) return null
+        return sum + dict.connection(prevRid, 0)
+    }
+
+    /**
      * Within each group of candidates covering the same reading length, things the user picked
      * before come first (any kind: words, English, symbols, katakana) and things they passed over
      * move a few places down; the groups themselves keep their order.
@@ -701,6 +719,21 @@ class Converter(
             history.count(p.fullReading!!, p.surface) > 0 || userDict.lookup(p.fullReading).any { w -> w.surface == p.surface }
         fun sentence(s: Sentence) = Candidate(s.surface, n, Candidate.Kind.SENTENCE, s.segments)
         val deferredAlts = ArrayList<Candidate>()
+        // the next-best sentence when it is nearly as likely as the lead (a likelier pick than a partial commit)
+        val closeSecond = ranked.firstOrNull {
+            it !== lead && it.surface != reading && it.surface != kata && !(altSkip && trivialVariant(path, it.segments))
+        }?.takeIf { closeRunnerUp(lead, it) }
+        // A whole sentence whose POS/connection chain costs much more than the leading conversion's is a broken
+        // alternative (a suffix that does not fit its prefix, a particle turned into a kanji, ...). It keeps its
+        // place at the end of the list (never dropped, so miss cannot grow) but does not take a bar slot; a word
+        // the user has picked before is always kept, and sentences whose words cannot all be resolved are kept.
+        val leadStructure = if (lead.surface == reading || lead.surface == kata) null else structureCost(reading, lead.segments)
+        fun brokenAlternative(s: Sentence): Boolean {
+            val ref = leadStructure ?: return false
+            if (boost(reading, s.surface) > 0) return false
+            val st = structureCost(reading, s.segments) ?: return false
+            return st - ref > ALT_STRUCTURE_GAP
+        }
 
         // ---- 1. buckets
         val buckets: Map<Candidate.Source, Sequence<Candidate>> = mapOf(
@@ -720,8 +753,7 @@ class Converter(
             },
             // the runner-up sentence when it is nearly as likely as the best one: a likelier pick than a partial commit
             S.RUNNER_UP to sequence {
-                val second = ranked.firstOrNull { it !== lead && it.surface != reading && it.surface != kata && !(altSkip && trivialVariant(path, it.segments)) }
-                if (second != null && closeRunnerUp(lead, second)) yield(sentence(second))
+                closeSecond?.let { yield(sentence(it)) }
             },
             // typed on past one word: the first word of the best split (what a partial commit takes), then the first
             // word the next best sentences start with instead (another spelling or split) when it spans two kana or
@@ -734,7 +766,10 @@ class Converter(
                     if (r === lead || r.segments.size < 2) continue
                     val (l2, w2) = r.segments.first()
                     if (l2 < 2 || l2 >= n || (l2 == l && w2 == w) || w2 == reading.substring(0, l2) || out.containsKey(w2 to l2)) continue
-                    yield(Candidate(w2, l2, Candidate.Kind.WORD))
+                    // a different first word pays off when another sentence nearly ties the lead (the user may be
+                    // stopping after one split's first word); otherwise it is mostly n-gram noise and waits at the end
+                    val cand = Candidate(w2, l2, Candidate.Kind.WORD)
+                    if (closeSecond != null) yield(cand) else deferredAlts.add(cand)
                 }
             },
             // split into several words although the reading as a whole is no word, and a word starts with all of it:
@@ -750,15 +785,23 @@ class Converter(
             // the reading as a whole is a word, but the best guess splits it
             S.WHOLE_WORD to full.asSequence().take(1).map { Candidate(it, n, Candidate.Kind.WORD) },
             // other whole-sentence readings: zenz's top five in all (GLM loop of 11/29; N-best 24: test one 98.0 -> 98.3);
-            // trivial variants of one already shown wait until the very end
+            // trivial variants of one already shown, broken POS chains, and excess same-split variants wait at the end
             S.ALT_SENTENCE to sequence {
                 val shown = ArrayList<List<Pair<Int, String>>>().apply { add(path) }
+                val pathLens = path.map { it.first }
+                var sameChars = 0
                 var k = 0
                 for (r in ranked.drop(1)) {
                     if (k >= 4) break
                     if (r === lead) continue
                     val seg = r.segments
                     if (altSkip && shown.any { trivialVariant(it, seg) }) { deferredAlts.add(sentence(r)); continue }
+                    if (brokenAlternative(r)) { deferredAlts.add(sentence(r)); continue }
+                    if (seg.map { it.first } == pathLens) {
+                        // the first one is kept even when long: it is still another wording of the lead's split
+                        if (sameChars > 0 && sameChars + r.surface.length > singleSegmentCharBudget) { deferredAlts.add(sentence(r)); continue }
+                        sameChars += r.surface.length
+                    }
                     shown.add(seg); k++
                     yield(sentence(r))
                 }
@@ -988,6 +1031,12 @@ class Converter(
 
     var predictionsFirst = true
     var altSkip = true
+    /**
+     * How many characters of alternative sentences with the lead sentence's split are worth prime bar places
+     * (one same-split alternative is always kept; the rest wait at the end). A different split may be what
+     * the user meant, so those are not counted.
+     */
+    var singleSegmentCharBudget = 10
     var slipFixes = true
     // particle / auxiliary endings (聞いた → 聞いたけど): off at the author's request
     var phrasePredictions = false
@@ -1117,5 +1166,7 @@ class Converter(
         const val NBEST_MARGIN = 5000
         const val MAX_POPS = 4000
         const val PAIR_BONUS = 800
+        /** How much worse an alternative sentence's connection chain may be before it leaves the bar (see [candidates]). */
+        const val ALT_STRUCTURE_GAP = 1500
     }
 }
