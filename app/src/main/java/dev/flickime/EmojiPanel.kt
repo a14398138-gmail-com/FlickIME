@@ -92,7 +92,7 @@ class EmojiGridView(context: Context, private val onPick: (String) -> Unit) : Vi
 class EmojiPanel(
     context: Context,
     private val theme: Theme,
-    private val categories: List<Pair<String, List<String>>>,
+    private val categoriesProvider: () -> List<Pair<String, List<String>>>,
     private val onPick: (String) -> Unit,
     private val onBack: () -> Unit,
     private val onSpace: () -> Unit,
@@ -123,21 +123,21 @@ class EmojiPanel(
         key("␣", 2f, onSpace)
         key("⌫", 1f, onDelete)
         addView(bottom, LayoutParams(LayoutParams.MATCH_PARENT, (44 * dp).toInt()))
-        renderTabs()
     }
 
-    private fun all() = listOf("🕘 最近" to Recents.get(context)) + categories
+    private fun all() = listOf("🕘 最近" to Recents.get(context)) + categoriesProvider()
 
     fun show() {
-        grid.sections = all().map { it.second }
-        current = if (Recents.get(context).isEmpty()) 1 else 0
-        renderTabs()
+        val sections = all()
+        grid.sections = sections.map { it.second }
+        current = if (sections[0].second.isEmpty()) 1 else 0
+        if (tabs.childCount == 0) renderTabs(sections) else highlight(current)
         scroll.post { scroll.scrollTo(0, grid.sectionTop(current)); highlight(current) }
     }
 
-    private fun renderTabs() {
+    private fun renderTabs(sections: List<Pair<String, List<String>>>) {
         tabs.removeAllViews()
-        all().forEachIndexed { i, (name, _) ->
+        sections.forEachIndexed { i, (name, _) ->
             tabs.addView(TextView(context).apply {
                 text = name.substringBefore(' ')
                 contentDescription = name.substringAfter(' ')

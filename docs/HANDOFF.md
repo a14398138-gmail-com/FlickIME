@@ -6,13 +6,33 @@
 - FlickIME は作者 1 人（POCO F7）だけが使う、Android 用の日本語フリック IME。
 - 依頼ごとに次の流れで進めている:
   1. 変更する
-  2. `app/build.gradle.kts` の versionCode / versionName を 1 つ上げる（いまは 1.15）
+  2. `app/build.gradle.kts` の versionCode / versionName を 1 つ上げる（いまは 1.16）
   3. `./gradlew -q testDebugUnitTest assembleDebug` でテストとビルドを通す
   4. コミットして main に push する
   5. APK を作者に渡す
 - 会話は日本語でする。結論から書き、平易な言葉で説明する。
 - コミットメッセージは英語で書き、末尾に作業したモデルの Co-Authored-By 行を付ける。
 - `eval/`、`out/`、作者のログ（*.jsonl / *.txt）、ツイートで学習したモデルは、作者の私的なデータ。コミットにも返答にも書き写さない。
+
+## 1.16（パフォーマンス最適化、ローカルコミット済み・未 push）
+- **エンジン（起動・打鍵変換レイテンシ）:**
+  - `Dictionary`: ひらがな＋`ー` の 1 文字・遅延 2 文字プレフィックス範囲索引、逐次絞り込み（`prefixStart`/`prefixStep`/`exactAt`）、ゼロ確保の補完走査・LM ハッシュ計算。
+  - `LanguageModel`: 1 段線形補間＋ギャロッピング二分探索、`deqTable[256]` 事前計算、非ボクシング `unigramCost` / 文字列連結なしの `hash`/`knows`。
+  - `Converter` / `UserHistory`: `build()` の再利用配列＋`rid` 重複排除、`nBest()` のプリミティブ二分ヒープ化、L1 常駐 1024 スロット LM トライグラムキャッシュ、`slipFix()` のキャッシュ非汚染化＋下界枝刈り、`dictPredictions()` のゼロ確保上位 8 件抽出＋LRU キャッシュ、`align()` の高速化。
+  - `JaNumbers` / `Kana`: 初期化の直接ループ化＋先頭 1〜2 文字 O(1) 棄却、テーブル高速パースとフラット配列参照。
+- **英語グライド（`GlideDecoder` / `EnglishTyping`）:**
+  - `26×26` フラットバケット（`ln(rank+10)` 事前計算）、プリミティブ配列によるゼロ確保形状照合、`hypot`→`sqrt`/二乗距離化、厳密な分枝限定法、先頭文字ごと 26 バケットの遅延ソート。
+- **zenz JNI（`zenz_jni.cpp` / `Zenz.kt` / `Converter.zenzRerank` / `FlickIMEService`）:**
+  - プレフィックス木バッチ採点と貪欲経路探索を統合した `nativeScoreAndGenerate`（分岐時は一致先頭 KV を `llama_memory_seq_cp` で再利用し、再トークン化一致時は `genNll` も再利用）、`dist_stats` による LSE/argmax 1 パス化、`llama_batch` 再利用、`llama_set_abort_callback` による連打時の即時キャンセル（`Zenz.cancel()`）。
+- **Android UI / 起動 / I/O（`Theme` / `KeyboardView` / `EmojiPanel` / `FlickIMEService` / `Engine` / `CommitLog`）:**
+  - ガラス描画 `LinearGradient` / `GlassBackdrop` シェーダキャッシュ、キー矩形キャッシュ＋ゼロ確保 `onDraw()`＋デッドゾーン微小移動の冗長再描画抑止、絵文字・グライド初期化の `io` オフロードと `Engine` ロック分離、`renderCandidates()` 差分更新、KeyStore `SecretKey` キャッシュ。
+- **検証結果（精度劣化ゼロ）:**
+  - `GoldenDump`（zenz なし、AJIMEE + 口語 4,206 回）: `18,535 ms → 7,215 ms`（**2.57x**、`cmp` バイト完全一致）。
+  - `ConvEval`（zenz なし）: AJIMEE 200 `49 → 11 ms/item`（**4.45x**、精度完全一致）、口語 50 `36 → 10 ms/item`（**3.60x**、精度完全一致）。
+  - `ConvEval`（zenz あり、`zenz.gguf`）: 口語 50 `404 → 302 ms/item`（`one=98.0% top1=93.5%` 維持）、AJIMEE 20 件 `936 → 828 ms/item`（`one=85.0% top1=80.0%` 維持）。
+  - Gradle `BenchTest`: round 0 `32.4 → 2.9 ms`（worst `659 → 35 ms`）、round 2 `10.1 → 1.9 ms`（**5.2x**）。
+  - Gradle `GlideBenchTest`: `bench` `9.0s (15ms/w) → 0.94s (1ms/w)`（**9.6x**、`top1=78.7% top3=89.4%` 維持）、`personal` `23.9s → 2.42s`（**9.9x**、`42.0% → 90.7%` 維持）。
+  - `OptimizationEquivalenceTest`（zenz 実機統合含む全 6 件）および `./gradlew -q testDebugUnitTest assembleDebug`（ARM64 NDK ビルド含む）通過済み。
 
 ## 1.15（12/05、GitHub main に push 済み）
 - **採用して統合（DeepSeek V4.1 Flash Free が実装、zenz あり `dev` / `test` で検証）:**

@@ -66,11 +66,47 @@ class Theme(val glass: Boolean, val night: Boolean, private val dp: Float, val p
     private val rim = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 1.2f * dp }
     private val sheen = Paint(Paint.ANTI_ALIAS_FLAG)
     private val shadow = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val shadowRect = RectF()
+    private val hlRect = RectF()
+    private val keyRadius = (if (glass) 14f * params.radius / 100f else 6f) * dp
+    private val shadowColor = Color.argb(pct(if (night) 60 else 28, params.shadow), 0, 0, 20)
 
     enum class Kind { NORMAL, ACCENT, PRIMARY, PRESSED }
 
+    private class KeyShaders(
+        val top: Float, val bot: Float, val kind: Kind,
+        val body: LinearGradient, val sheen: LinearGradient, val rim: LinearGradient,
+    )
+    private val shaderCache = ArrayList<KeyShaders>(24)
+
+    private fun keyShaders(top: Float, bot: Float, kind: Kind): KeyShaders {
+        for (i in 0 until shaderCache.size) {
+            val s = shaderCache[i]
+            if (s.kind == kind && s.top == top && s.bot == bot) return s
+        }
+        val topA: Int; val botA: Int; val tint: Int
+        when (kind) {
+            Kind.PRESSED -> { topA = 150; botA = 90; tint = Color.WHITE }
+            Kind.PRIMARY -> { topA = 210; botA = 160; tint = primary }
+            Kind.ACCENT -> { topA = if (night) 40 else 70; botA = if (night) 18 else 35; tint = Color.WHITE }
+            Kind.NORMAL -> { topA = if (night) 70 else 150; botA = if (night) 30 else 80; tint = Color.WHITE }
+        }
+        val bodyGrad = LinearGradient(0f, top, 0f, bot,
+            withAlpha(tint, pct(topA, params.body)), withAlpha(tint, pct(botA, params.body)), Shader.TileMode.CLAMP)
+        val hlTop = top + 1.5f * dp
+        val hlBot = top + (bot - top) * 0.48f
+        val sheenGrad = LinearGradient(0f, hlTop, 0f, hlBot,
+            Color.argb(pct(if (kind == Kind.PRIMARY) 90 else 70, params.sheen), 255, 255, 255), Color.argb(0, 255, 255, 255), Shader.TileMode.CLAMP)
+        val rimGrad = LinearGradient(0f, top, 0f, bot,
+            Color.argb(pct(200, params.rim), 255, 255, 255), Color.argb(pct(if (night) 30 else 60, params.rim), 255, 255, 255), Shader.TileMode.CLAMP)
+        val entry = KeyShaders(top, bot, kind, bodyGrad, sheenGrad, rimGrad)
+        if (shaderCache.size >= 64) shaderCache.clear()
+        shaderCache.add(entry)
+        return entry
+    }
+
     fun drawKey(c: Canvas, r: RectF, kind: Kind) {
-        val radius = (if (glass) 14f * params.radius / 100f else 6f) * dp
+        val radius = keyRadius
         if (!glass) {
             fill.shader = null
             fill.color = when (kind) { Kind.PRESSED -> pressedColor; Kind.PRIMARY -> primary; Kind.ACCENT -> accentColor; Kind.NORMAL -> keyColor }
@@ -79,29 +115,22 @@ class Theme(val glass: Boolean, val night: Boolean, private val dp: Float, val p
         }
         // soft drop shadow under the glass
         shadow.shader = null
-        shadow.color = Color.argb(pct(if (night) 60 else 28, params.shadow), 0, 0, 20)
-        c.drawRoundRect(RectF(r.left, r.top + 2 * dp, r.right, r.bottom + 2 * dp), radius, radius, shadow)
+        shadow.color = shadowColor
+        shadowRect.set(r.left, r.top + 2 * dp, r.right, r.bottom + 2 * dp)
+        c.drawRoundRect(shadowRect, radius, radius, shadow)
 
         // translucent body: brighter at the top, like light passing through a lens
-        val (topA, botA, tint) = when (kind) {
-            Kind.PRESSED -> Triple(150, 90, Color.WHITE)
-            Kind.PRIMARY -> Triple(210, 160, primary)
-            Kind.ACCENT -> Triple(if (night) 40 else 70, if (night) 18 else 35, Color.WHITE)
-            Kind.NORMAL -> Triple(if (night) 70 else 150, if (night) 30 else 80, Color.WHITE)
-        }
-        fill.shader = LinearGradient(0f, r.top, 0f, r.bottom,
-            withAlpha(tint, pct(topA, params.body)), withAlpha(tint, pct(botA, params.body)), Shader.TileMode.CLAMP)
+        val shaders = keyShaders(r.top, r.bottom, kind)
+        fill.shader = shaders.body
         c.drawRoundRect(r, radius, radius, fill)
 
         // specular highlight across the upper half
-        val hl = RectF(r.left + 2 * dp, r.top + 1.5f * dp, r.right - 2 * dp, r.top + r.height() * 0.48f)
-        sheen.shader = LinearGradient(0f, hl.top, 0f, hl.bottom,
-            Color.argb(pct(if (kind == Kind.PRIMARY) 90 else 70, params.sheen), 255, 255, 255), Color.argb(0, 255, 255, 255), Shader.TileMode.CLAMP)
-        c.drawRoundRect(hl, radius * 0.8f, radius * 0.8f, sheen)
+        hlRect.set(r.left + 2 * dp, r.top + 1.5f * dp, r.right - 2 * dp, r.top + r.height() * 0.48f)
+        sheen.shader = shaders.sheen
+        c.drawRoundRect(hlRect, radius * 0.8f, radius * 0.8f, sheen)
 
         // rim light: bright on the top edge, fading towards the bottom
-        rim.shader = LinearGradient(0f, r.top, 0f, r.bottom,
-            Color.argb(pct(200, params.rim), 255, 255, 255), Color.argb(pct(if (night) 30 else 60, params.rim), 255, 255, 255), Shader.TileMode.CLAMP)
+        rim.shader = shaders.rim
         c.drawRoundRect(r, radius, radius, rim)
     }
 
@@ -125,17 +154,44 @@ class GlassBackdrop(
     private val preVeiled: Boolean = false,
 ) : Drawable() {
     private val p = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private val srcRect = Rect()
+    private var cachedW = -1
+    private var cachedH = -1
+    private var baseGrad: LinearGradient? = null
+    private var blobGrads: Array<RadialGradient>? = null
+
+    private fun ensureShaders(wi: Int, hi: Int) {
+        if (wi == cachedW && hi == cachedH) return
+        cachedW = wi; cachedH = hi
+        val w = wi.toFloat(); val h = hi.toFloat()
+        val baseA = if (translucent) 150 else 255
+        baseGrad = LinearGradient(0f, 0f, 0f, h,
+            if (night) Color.argb(baseA, 18, 22, 38) else Color.argb(baseA, 232, 238, 250),
+            if (night) Color.argb(baseA, 10, 12, 22) else Color.argb(baseA, 214, 222, 240), Shader.TileMode.CLAMP)
+        val a = pct(if (night) 120 else 110, params.color)
+        if (a < 30 || w <= 0f || h <= 0f) { blobGrads = null; return }
+        fun blob(cx: Float, cy: Float, r: Float, color: Int) =
+            RadialGradient(cx, cy, r, color, Color.argb(0, Color.red(color), Color.green(color), Color.blue(color)), Shader.TileMode.CLAMP)
+        blobGrads = arrayOf(
+            blob(w * 0.12f, h * 0.20f, w * 0.55f, Color.argb(a, 80, 120, 255)),
+            blob(w * 0.85f, h * 0.30f, w * 0.50f, Color.argb(a, 190, 90, 240)),
+            blob(w * 0.55f, h * 0.95f, w * 0.60f, Color.argb(a, 40, 200, 200)),
+            blob(w * 0.95f, h * 0.90f, w * 0.35f, Color.argb(a - 30, 255, 140, 120)),
+        )
+    }
 
     override fun draw(c: Canvas) {
         val b = bounds
-        val w = b.width().toFloat(); val h = b.height().toFloat()
+        val wi = b.width(); val hi = b.height()
+        val w = wi.toFloat(); val h = hi.toFloat()
         if (image != null) {
             // centre-crop the user's picture, then a light veil so labels stay readable
             val scale = maxOf(w / image.width, h / image.height)
             val sw = w / scale; val sh = h / scale
             val sx = (image.width - sw) / 2; val sy = (image.height - sh) / 2
+            srcRect.set(sx.toInt(), sy.toInt(), (sx + sw).toInt(), (sy + sh).toInt())
             p.shader = null
-            if (preVeiled) { p.alpha = 255; c.drawBitmap(image, Rect(sx.toInt(), sy.toInt(), (sx + sw).toInt(), (sy + sh).toInt()), b, p); return }
+            if (preVeiled) { p.alpha = 255; c.drawBitmap(image, srcRect, b, p); return }
             // frosted: the picture shows through a pale (dark at night) base at the veil's strength, and the
             // veil goes over it once more. (Until 0.84 this look came from the paint keeping the veil's alpha
             // from the previous frame, so it appeared only from the second frame on; now every frame is the same.)
@@ -143,26 +199,19 @@ class GlassBackdrop(
             p.color = if (night) Color.rgb(14, 16, 28) else Color.rgb(222, 228, 242)
             c.drawRect(b, p)
             p.color = Color.argb(a, 0, 0, 0) // only the alpha matters for the picture
-            c.drawBitmap(image, Rect(sx.toInt(), sy.toInt(), (sx + sw).toInt(), (sy + sh).toInt()), b, p)
+            c.drawBitmap(image, srcRect, b, p)
             p.color = if (night) Color.argb(a, 0, 0, 0) else Color.argb(a, 255, 255, 255)
             c.drawRect(b, p)
             return
         }
-        val baseA = if (translucent) 150 else 255
-        p.shader = LinearGradient(0f, 0f, 0f, h,
-            if (night) Color.argb(baseA, 18, 22, 38) else Color.argb(baseA, 232, 238, 250),
-            if (night) Color.argb(baseA, 10, 12, 22) else Color.argb(baseA, 214, 222, 240), Shader.TileMode.CLAMP)
+        ensureShaders(wi, hi)
+        p.shader = baseGrad
         c.drawRect(b, p)
-        fun blob(cx: Float, cy: Float, r: Float, color: Int) {
-            p.shader = RadialGradient(cx, cy, r, color, Color.argb(0, Color.red(color), Color.green(color), Color.blue(color)), Shader.TileMode.CLAMP)
+        val blobs = blobGrads ?: return
+        for (g in blobs) {
+            p.shader = g
             c.drawRect(b, p)
         }
-        val a = pct(if (night) 120 else 110, params.color)
-        if (a < 30) return
-        blob(w * 0.12f, h * 0.20f, w * 0.55f, Color.argb(a, 80, 120, 255))
-        blob(w * 0.85f, h * 0.30f, w * 0.50f, Color.argb(a, 190, 90, 240))
-        blob(w * 0.55f, h * 0.95f, w * 0.60f, Color.argb(a, 40, 200, 200))
-        blob(w * 0.95f, h * 0.90f, w * 0.35f, Color.argb(a - 30, 255, 140, 120))
     }
 
     override fun setAlpha(alpha: Int) {}

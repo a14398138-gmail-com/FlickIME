@@ -19,14 +19,14 @@ object JaNumbers {
     )
     val maxLen: Int
 
-    private val ones = arrayOf(listOf(""), listOf("いち"), listOf("に"), listOf("さん"), listOf("よん"), listOf("ご"),
-        listOf("ろく"), listOf("なな", "しち"), listOf("はち"), listOf("きゅう"))
-    private val tens = arrayOf(listOf(""), listOf("じゅう"), listOf("にじゅう"), listOf("さんじゅう"), listOf("よんじゅう"), listOf("ごじゅう"),
-        listOf("ろくじゅう"), listOf("ななじゅう", "しちじゅう"), listOf("はちじゅう"), listOf("きゅうじゅう"))
-    private val hundreds = arrayOf(listOf(""), listOf("ひゃく"), listOf("にひゃく"), listOf("さんびゃく"), listOf("よんひゃく"), listOf("ごひゃく"),
-        listOf("ろっぴゃく"), listOf("ななひゃく"), listOf("はっぴゃく"), listOf("きゅうひゃく"))
-    private val thousands = arrayOf(listOf(""), listOf("せん", "いっせん"), listOf("にせん"), listOf("さんぜん"), listOf("よんせん"), listOf("ごせん"),
-        listOf("ろくせん"), listOf("ななせん"), listOf("はっせん"), listOf("きゅうせん"))
+    private val ones = arrayOf(arrayOf(""), arrayOf("いち"), arrayOf("に"), arrayOf("さん"), arrayOf("よん"), arrayOf("ご"),
+        arrayOf("ろく"), arrayOf("なな", "しち"), arrayOf("はち"), arrayOf("きゅう"))
+    private val tens = arrayOf(arrayOf(""), arrayOf("じゅう"), arrayOf("にじゅう"), arrayOf("さんじゅう"), arrayOf("よんじゅう"), arrayOf("ごじゅう"),
+        arrayOf("ろくじゅう"), arrayOf("ななじゅう", "しちじゅう"), arrayOf("はちじゅう"), arrayOf("きゅうじゅう"))
+    private val hundreds = arrayOf(arrayOf(""), arrayOf("ひゃく"), arrayOf("にひゃく"), arrayOf("さんびゃく"), arrayOf("よんひゃく"), arrayOf("ごひゃく"),
+        arrayOf("ろっぴゃく"), arrayOf("ななひゃく"), arrayOf("はっぴゃく"), arrayOf("きゅうひゃく"))
+    private val thousands = arrayOf(arrayOf(""), arrayOf("せん", "いっせん"), arrayOf("にせん"), arrayOf("さんぜん"), arrayOf("よんせん"), arrayOf("ごせん"),
+        arrayOf("ろくせん"), arrayOf("ななせん"), arrayOf("はっせん"), arrayOf("きゅうせん"))
 
     /** Doubled-consonant / short forms of the last word, used before a counter (いっかい, じゅっぷん, よじ). */
     private fun ends(w: String): List<String> = when (w) {
@@ -35,46 +35,144 @@ object JaNumbers {
         else -> emptyList()
     }
 
-    init {
-        val m = HashMap<String, String>()
-        m["ぜろ"] = "0"; m["れい"] = "0"
-        for (n in 1..9999) {
-            val parts = listOf(thousands[n / 1000], hundreds[n / 100 % 10], tens[n / 10 % 10], ones[n % 10]).filter { it != listOf("") }
-            var acc = listOf("")
-            for ((pi, p) in parts.withIndex()) {
-                val opts = if (pi == parts.size - 1) p + p.flatMap { w ->
-                    // the last word may take its short form (only its tail changes: にひゃく → にひゃっ)
-                    val tail = listOf("じゅう", "ぴゃく", "びゃく", "ひゃく").firstOrNull { w.endsWith(it) && w != it }
-                    if (tail != null) ends(tail).map { w.dropLast(tail.length) + it } else ends(w)
-                } else p
-                acc = acc.flatMap { a -> opts.map { a + it } }
+    private fun withEnds(arr: Array<Array<String>>): Array<Array<String>> {
+        val tails = arrayOf("じゅう", "ぴゃく", "びゃく", "ひゃく")
+        return Array(arr.size) { i ->
+            val p = arr[i]
+            if (i == 0) p else {
+                val out = ArrayList<String>(p.size * 2)
+                for (w in p) out.add(w)
+                for (w in p) {
+                    var tail: String? = null
+                    for (t in tails) if (w.endsWith(t) && w != t) { tail = t; break }
+                    if (tail != null) for (e in ends(tail)) out.add(w.substring(0, w.length - tail.length) + e)
+                    else for (e in ends(w)) out.add(e)
+                }
+                out.toTypedArray()
             }
-            for (r in acc) m.putIfAbsent(r, n.toString())
+        }
+    }
+
+    private const val HIRA_BASE = 0x3040
+    private val singleSmall = arrayOfNulls<String>(96)
+    private val pairMaxLen = ByteArray(96 * 96)
+    private val smallPairMaxLen = ByteArray(96 * 96)
+
+    init {
+        val onesEnd = withEnds(ones)
+        val tensEnd = withEnds(tens)
+        val hundredsEnd = withEnds(hundreds)
+        val thousandsEnd = withEnds(thousands)
+
+        val m = HashMap<String, String>(32768)
+        m["ぜろ"] = "0"; m["れい"] = "0"
+        val sb = StringBuilder(32)
+        for (n in 1..9999) {
+            val d3 = n / 1000; val d2 = n / 100 % 10; val d1 = n / 10 % 10; val d0 = n % 10
+            val p3 = if (d2 == 0 && d1 == 0 && d0 == 0) thousandsEnd[d3] else thousands[d3]
+            val p2 = if (d1 == 0 && d0 == 0) hundredsEnd[d2] else hundreds[d2]
+            val p1 = if (d0 == 0) tensEnd[d1] else tens[d1]
+            val p0 = onesEnd[d0]
+            val ns = n.toString()
+            for (s3 in p3) {
+                val l3 = s3.length
+                sb.setLength(0); sb.append(s3)
+                for (s2 in p2) {
+                    val l2 = l3 + s2.length
+                    sb.setLength(l3); sb.append(s2)
+                    for (s1 in p1) {
+                        val l1 = l2 + s1.length
+                        sb.setLength(l2); sb.append(s1)
+                        for (s0 in p0) {
+                            sb.setLength(l1); sb.append(s0)
+                            m.putIfAbsent(sb.toString(), ns)
+                        }
+                    }
+                }
+            }
         }
         small = m
-        val mm = HashMap<String, Int>()
-        for ((r, v) in m) if (v != "0" && !r.endsWith("っ") && !r.endsWith("よ")) mm.putIfAbsent(r + "まん", v.toInt())
-        mm["まん"] = 1; mm["いちまん"] = 1
+        val mm = HashMap<String, Int>(24576)
+        var maxK = 0
+        fun indexKey(k: String, isSmall: Boolean) {
+            val len = k.length
+            if (len > maxK) maxK = len
+            val c0 = k[0].code - HIRA_BASE
+            if (c0 !in 0 until 96) return
+            if (len == 1) {
+                if (isSmall) singleSmall[c0] = m[k]
+                return
+            }
+            val c1 = k[1].code - HIRA_BASE
+            if (c1 !in 0 until 96) return
+            val slot = c0 * 96 + c1
+            val capped = minOf(len, 24)
+            if ((pairMaxLen[slot].toInt() and 0xFF) < capped) pairMaxLen[slot] = capped.toByte()
+            if (isSmall) {
+                val sCap = minOf(len, 16)
+                if ((smallPairMaxLen[slot].toInt() and 0xFF) < sCap) smallPairMaxLen[slot] = sCap.toByte()
+            }
+        }
+        for ((r, v) in m) {
+            indexKey(r, true)
+            val last = r[r.length - 1]
+            if (v != "0" && last != 'っ' && last != 'よ') {
+                val mk = r + "まん"
+                if (mm.putIfAbsent(mk, v.toInt()) == null) indexKey(mk, false)
+            }
+        }
+        if (mm.putIfAbsent("まん", 1) == null) indexKey("まん", false) else indexKey("まん", false)
+        if (mm.putIfAbsent("いちまん", 1) == null) indexKey("いちまん", false) else indexKey("いちまん", false)
+        for (w in words.keys) indexKey(w, false)
         man = mm
-        maxLen = (m.keys + mm.keys).maxOf { it.length } + 12
+        maxLen = maxK + 12
     }
 
     /** Every number spelled by [reading] from [i]: (length in kana, digits). */
     fun at(reading: String, i: Int): List<Pair<Int, String>> {
-        val out = ArrayList<Pair<Int, String>>()
-        val maxL = minOf(reading.length - i, 24)
-        for (len in 1..maxL) {
+        val rem = reading.length - i
+        if (rem <= 0) return emptyList()
+        val c0 = reading[i].code - HIRA_BASE
+        if (c0 !in 0 until 96) return emptyList()
+        val s1 = singleSmall[c0]
+        val cap = if (rem >= 2) {
+            val c1 = reading[i + 1].code - HIRA_BASE
+            if (c1 in 0 until 96) pairMaxLen[c0 * 96 + c1].toInt() and 0xFF else 0
+        } else 0
+        if (s1 == null && cap == 0) return emptyList()
+        var out: ArrayList<Pair<Int, String>>? = null
+        fun emit(len: Int, v: String) {
+            if (out == null) out = ArrayList(4)
+            out!!.add(len to v)
+        }
+        if (s1 != null) emit(1, s1)
+        val maxL = minOf(rem, cap)
+        for (len in 2..maxL) {
             val r = reading.substring(i, i + len)
-            small[r]?.let { out.add(len to it) }
-            words[r]?.let { out.add(len to it) }
+            small[r]?.let { emit(len, it) }
+            words[r]?.let { emit(len, it) }
             man[r]?.let { hi ->
-                out.add(len to (hi * 10000).toString())
+                emit(len, (hi * 10000).toString())
                 // N まん M
-                for (l2 in 1..minOf(reading.length - i - len, 16)) small[reading.substring(i + len, i + len + l2)]?.let { lo ->
-                    if (lo != "0") out.add((len + l2) to (hi * 10000L + lo.toLong()).toString())
+                val j = i + len
+                val rem2 = reading.length - j
+                if (rem2 > 0) {
+                    val d0 = reading[j].code - HIRA_BASE
+                    if (d0 in 0 until 96) {
+                        singleSmall[d0]?.let { lo -> if (lo != "0") emit(len + 1, (hi * 10000L + lo.toLong()).toString()) }
+                        if (rem2 >= 2) {
+                            val d1 = reading[j + 1].code - HIRA_BASE
+                            if (d1 in 0 until 96) {
+                                val cap2 = minOf(rem2, smallPairMaxLen[d0 * 96 + d1].toInt() and 0xFF)
+                                for (l2 in 2..cap2) small[reading.substring(j, j + l2)]?.let { lo ->
+                                    if (lo != "0") emit(len + l2, (hi * 10000L + lo.toLong()).toString())
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
-        return out
+        return out ?: emptyList()
     }
 }

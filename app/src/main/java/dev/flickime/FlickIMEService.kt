@@ -316,7 +316,9 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         if (Prefs.zenzEnabled(this)) zenzWorker.execute { Engine.loadZenz(applicationContext) }
         clipHistory.start()
         log = CommitLog(this)
-        worker.execute { runCatching { Engine.get(applicationContext); dev.flickime.engine.JaNumbers.small.size; Engine.glide(applicationContext) } }
+        worker.execute { runCatching { Engine.get(applicationContext); dev.flickime.engine.JaNumbers.small.size } }
+        // pre-warm English glide dictionary and emoji glyph filtering off the conversion worker
+        io.execute { runCatching { Engine.glide(applicationContext) }; runCatching { emojiCategories } }
     }
 
     // ---- floating keyboard (Gboard-style) ----
@@ -600,7 +602,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         snippetPanel = ScrollView(this).apply { addView(snippetList); visibility = View.GONE }
         body.addView(snippetPanel, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, (4 * 58 * dp).toInt()))
         snippetOpen = false
-        emojiPanel = EmojiPanel(this, theme, emojiCategories,
+        emojiPanel = EmojiPanel(this, theme, { emojiCategories },
             onPick = { e -> currentInputConnection?.commitText(e, 1) },
             onBack = { showEmoji(false) },
             onSpace = { currentInputConnection?.commitText(" ", 1) },
@@ -1039,9 +1041,15 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
     private var missedMa: Set<Int> = emptySet()
     private fun setMissedMa(v: Set<Int>) { missedMa = v; Engine.converter?.missedMaAt = v }
 
+    private fun bumpSeq(): Int {
+        val next = ++seq
+        Engine.converter?.zenz?.cancel()
+        return next
+    }
+
     private fun dropComposition() {
         currentInputConnection?.finishComposingText()
-        seq++
+        bumpSeq()
         reading.setLength(0); candidates = emptyList(); selected = -1; setMissedMa(emptySet())
         shownComposing = ""; cur = -1; composeStart = -1
         learner.resetCompound(); learner.clearPairs()
@@ -1058,7 +1066,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
     // ---- composition ----
 
     private fun resetComposition() {
-        reading.setLength(0); candidates = emptyList(); selected = -1; seq++; setMissedMa(emptySet())
+        reading.setLength(0); candidates = emptyList(); selected = -1; bumpSeq(); setMissedMa(emptySet())
         cur = -1; composeStart = -1
         learner.resetCompound()
         learner.clearPairs()
@@ -1080,12 +1088,13 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         }
     }
 
+    private val hsvBuf = floatArrayOf(0f, 0.85f, 0.95f)
     private fun rainbowText(t: String): CharSequence = android.text.SpannableString(t).apply {
         var i = 0
         while (i < t.length) {
             val n = Character.charCount(t.codePointAt(i))
-            val hue = ((rainbowPhase - i * 28f) % 360f + 360f) % 360f
-            setSpan(android.text.style.ForegroundColorSpan(Color.HSVToColor(floatArrayOf(hue, 0.85f, 0.95f))), i, i + n, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            hsvBuf[0] = ((rainbowPhase - i * 28f) % 360f + 360f) % 360f
+            setSpan(android.text.style.ForegroundColorSpan(Color.HSVToColor(hsvBuf)), i, i + n, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
             i += n
         }
         setSpan(android.text.style.UnderlineSpan(), 0, length, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
@@ -1154,7 +1163,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         selected = -1
         showComposing()
         val r = reading.toString()
-        val my = ++seq
+        val my = bumpSeq()
         if (r.isEmpty()) { candidates = emptyList(); renderCandidates(); return }
         // snapshot main-thread state now: the worker must not read fields that keep changing
         val sl = segLen
@@ -1242,7 +1251,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         if (reading.isNotEmpty()) captureContext()
         keyboard.composing = reading.isNotEmpty()
         if (reading.isEmpty()) learner.compositionDone(entry)
-        if (reading.isNotEmpty()) refresh() else { candidates = emptyList(); seq++; renderCandidates() }
+        if (reading.isNotEmpty()) refresh() else { candidates = emptyList(); bumpSeq(); renderCandidates() }
     }
 
     // ---- candidate bar ----
@@ -1250,25 +1259,38 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
     private fun renderCandidates() {
         // the bar only needs the first few; the pulled-up panel shows all of them.
         // TextViews are reused between keystrokes instead of being recreated.
-        val shown = candidates.take(40)
-        while (barViews.size < shown.size) {
+        val shownCount = minOf(candidates.size, 40)
+        while (barViews.size < shownCount) {
             val tv = candidateView(barViews.size, Candidate("", 0, Candidate.Kind.WORD), false)
+            tv.tag = false
             barViews.add(tv)
             candRow.addView(tv, ViewGroup.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT))
         }
-        barViews.forEachIndexed { i, tv ->
-            val c = shown.getOrNull(i)
-            if (c == null) { tv.visibility = View.GONE; return@forEachIndexed }
-            tv.visibility = View.VISIBLE
-            tv.text = c.surface
-            tv.setTextColor(if (c.kind == Candidate.Kind.ENGLISH) theme.englishText else fgColor())
-            tv.setBackgroundColor(if (i == selected) theme.selectedBg else Color.TRANSPARENT)
+        val normalColor = fgColor()
+        val enColor = theme.englishText
+        for (i in barViews.indices) {
+            val tv = barViews[i]
+            if (i >= shownCount) {
+                if (tv.visibility != View.GONE) tv.visibility = View.GONE
+                continue
+            }
+            val c = candidates[i]
+            if (tv.visibility != View.VISIBLE) tv.visibility = View.VISIBLE
+            if (tv.text != c.surface) tv.text = c.surface
+            val color = if (c.kind == Candidate.Kind.ENGLISH) enColor else normalColor
+            if (tv.currentTextColor != color) tv.setTextColor(color)
+            val sel = i == selected
+            if (tv.tag != sel) {
+                tv.tag = sel
+                tv.setBackgroundColor(if (sel) theme.selectedBg else Color.TRANSPARENT)
+            }
         }
-        expandButton.visibility = when {
+        val expandVis = when {
             !showExpandButton -> View.GONE
             candidates.isEmpty() -> View.INVISIBLE
             else -> View.VISIBLE
         }
+        if (expandButton.visibility != expandVis) expandButton.visibility = expandVis
         updateBarButtons()
         if (clipOpen && candidates.isNotEmpty()) showClips(false)
         if (candidates.isEmpty()) expand(false) else if (expanded) renderPanel()

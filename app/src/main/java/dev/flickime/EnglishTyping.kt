@@ -184,7 +184,7 @@ class EnglishTyping(private val host: Host) {
 
     /** The last word before the cursor (for the glide decoder's word pairs). */
     private fun previousWord(before: String): String =
-        Regex("([A-Za-z']+)[^A-Za-z']*$").find(before.takeLast(40))?.groupValues?.get(1).orEmpty()
+        PREV_WORD_RE.find(before.takeLast(40))?.groupValues?.get(1).orEmpty()
 
     /** Teach the glide decoder the word the user ended up with (and save, off the main thread). */
     private fun learnGlide(word: String, previous: String, path: List<GlideDecoder.P>?, geom: Triple<Map<Char, GlideDecoder.P>, Float, Float>?) {
@@ -267,5 +267,9 @@ class EnglishTyping(private val host: Host) {
             else -> host.sendDelete()
         }
         return true
+    }
+
+    companion object {
+        private val PREV_WORD_RE = Regex("([A-Za-z']+)[^A-Za-z']*$")
     }
 }
