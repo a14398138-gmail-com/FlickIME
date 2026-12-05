@@ -6,7 +6,7 @@
 - FlickIME は作者 1 人（POCO F7）だけが使う、Android 用の日本語フリック IME。
 - 依頼ごとに次の流れで進めている:
   1. 変更する
-  2. `app/build.gradle.kts` の versionCode / versionName を 1 つ上げる（いまは 1.18）
+  2. `app/build.gradle.kts` の versionCode / versionName を 1 つ上げる（いまは 1.19）
   3. `./gradlew -q testDebugUnitTest assembleDebug` でテストとビルドを通す
   4. コミットして main に push する
   5. APK を作者に渡す
@@ -172,7 +172,7 @@ ksr について（12/04 に調べた）:
   - `ClipboardHistory.kt`（コピー履歴のデータ）
   - `BadReportFlow.kt`（👎報告）
   - `CandidateBin.kt`（候補をゴミ箱へドラッグして消す）
-- 1.18: UI のアイコンは絵文字を使わず `LineIcons.kt` の線画（24 グリッド、線幅 1.75、角丸）に統一した。キーは今までのラベル（⌫ ⏎ 😊 🌐 ⚙ ◀ ▶ ␣ ⇧ ⇪ 👎 ✓）を名前として残し、`KeyboardView` が線画に置き換えて描く。候補バー・📋 の一覧・フローティングの取っ手・ゴミ箱・絵文字パネルのタブと下段は `IconDrawable`。新しいアイコンを足すときは `LineIcons.I` に足す。
+- 1.19: UI のアイコンは絵文字を使わず `LineIcons.kt` の線画（24 グリッド、線幅 1.75、角丸）に統一した。キーは今までのラベル（⌫ ⏎ 😊 🌐 ⚙ ◀ ▶ ␣ ⇧ ⇪ 👎 ✓）を名前として残し、`KeyboardView` が線画に置き換えて描く。候補バー・📋 の一覧・フローティングの取っ手・ゴミ箱・絵文字パネルのタブと下段は `IconDrawable`。新しいアイコンを足すときは `LineIcons.I` に足す。
 - `engine/Converter.kt` から `Candidate.kt`・`UserHistory.kt`・`Kana.kt` を分けた。分けた後も評価の明細は 1 行も変わっていない。
 - 学習の規則は `engine/CommitLearning.kt`（12/05）。アプリ（`CommitLearner.kt`）と評価器（`tools/predeval/EvalLog.kt` の `ReplayLearner`）の両方がこれを呼ぶので、学習の変更はそのまま評価で測れる。
 - `Converter.candidates()` は 1.14 で 3 段にした（並びは 1 件も変えていない）:
