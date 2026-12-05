@@ -83,14 +83,20 @@ class KeyboardView(context: Context, private val listener: Listener, private val
         }
     }
 
-    /** ◀▶ held: sliding the finger then moves the cursor (a tap still does what ◀▶ do). */
+    /**
+     * ◀▶ held: the cursor keeps moving the key's way while the finger stays put; once the finger slides, the
+     * slide moves it instead (one place per step, either way). A tap still does what ◀▶ do.
+     */
     private var arrowSlide = false
+    private var arrowSliding = false
     private var arrowAnchorX = 0f
     private val arrowHold = Runnable {
         val a = pressed?.action
         if ((a == Action.Left || a == Action.Right) && !gliding) {
-            arrowSlide = true; arrowAnchorX = curX
-            performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+            arrowSlide = true; arrowSliding = false; arrowAnchorX = curX
+            repeatAction = if (a == Action.Left) Action.CursorLeft else Action.CursorRight
+            listener.onAction(repeatAction)
+            repeat.postDelayed(repeater, 70)
         }
     }
 
@@ -493,6 +499,8 @@ class KeyboardView(context: Context, private val listener: Listener, private val
                 }
                 if (arrowSlide) {
                     val step = 12 * dp
+                    if (!arrowSliding && abs(x - arrowAnchorX) >= step) { arrowSliding = true; repeat.removeCallbacks(repeater) }
+                    if (!arrowSliding) return true
                     while (x - arrowAnchorX >= step) { listener.onAction(Action.CursorRight); arrowAnchorX += step; tick() }
                     while (arrowAnchorX - x >= step) { listener.onAction(Action.CursorLeft); arrowAnchorX -= step; tick() }
                     return true
