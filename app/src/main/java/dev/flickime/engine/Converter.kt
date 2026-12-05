@@ -1,7 +1,6 @@
 package dev.flickime.engine
 
 import dev.flickime.engine.Candidate.Source as S
-import java.util.PriorityQueue
 
 class Converter(
     private val dict: Dictionary,
@@ -49,16 +48,27 @@ class Converter(
         var surfaceCache: String? = null
         var hashCache = 0L
         var hashed = false
+        var uniIdx = -2
     }
 
     private fun surfaceOf(n: Node): String = n.surfaceCache ?: (n.text ?: dict.surface(n.entry)).also { n.surfaceCache = it }
     /** The language model knows words by surface + reading (行っ/いっ ≠ 行っ/おこなっ). */
     private fun hashOf(n: Node, reading: String): Long {
         if (!n.hashed) {
-            n.hashCache = LanguageModel.hash(surfaceOf(n) + '\u0001' + (n.fixedReading ?: reading.substring(n.start, n.end)))
+            val s = surfaceOf(n)
+            n.hashCache = if (n.fixedReading != null) LanguageModel.hash(s, n.fixedReading)
+                else LanguageModel.hash(s, reading, n.start, n.end)
             n.hashed = true
         }
         return n.hashCache
+    }
+
+    private fun uniIdxOf(n: Node, reading: String, m: LanguageModel): Int {
+        val u = n.uniIdx
+        if (u != -2) return u
+        val idx = m.unigramIndex(hashOf(n, reading))
+        n.uniIdx = idx
+        return idx
     }
 
     private class Lattice(val n: Int, val ends: Array<ArrayList<Node>>, val bos: Node)
@@ -68,7 +78,11 @@ class Converter(
      * (n-gram and zenz together, lower is better), NaN when zenz has not ranked it.
      */
     class Sentence(val segments: List<Pair<Int, String>>, val score: Int, val zenz: Float = Float.NaN) {
-        val surface: String get() = segments.joinToString("") { it.second }
+        val surface: String = when (segments.size) {
+            0 -> ""
+            1 -> segments[0].second
+            else -> buildString { for (s in segments) append(s.second) }
+        }
     }
 
     private fun boost(reading: String, surface: String) = history.score(reading, surface)
@@ -99,6 +113,21 @@ class Converter(
         else -> null
     }
 
+    // Reusable scratch buffers for build() (called under synchronized(this))
+    private val bestCostByLid = IntArray(dict.connSize)
+    private val bestNodeByLid = arrayOfNulls<Node>(dict.connSize)
+    private val bestStampByLid = IntArray(dict.connSize)
+    private val ridBestCost = IntArray(dict.connSize)
+    private val ridBestNode = arrayOfNulls<Node>(dict.connSize)
+    private val ridBestPos = IntArray(dict.connSize)
+    private val ridStamp = IntArray(dict.connSize)
+    private val uniqueRids = IntArray(dict.connSize)
+    private var buildStamp = 0
+    private val prefixRanges = LongArray(dict.maxReadingLen + 2)
+    private val predictAllowed: BooleanArray? = predictIds?.let { ids ->
+        BooleanArray(dict.connSize) { it in ids }
+    }
+
     /**
      * [forgotMarks]: also system dictionary words whose reading has one ゛ / ゜ / 小 more than what was typed
      * (ひきだせ for ひきたせ), at [forgotPenalty] each, for [slipFix].
@@ -114,22 +143,51 @@ class Converter(
         for (i in 0 until n) {
             val prevs = ends[i]
             if (prevs.isEmpty()) continue
-            val bestByLid = HashMap<Int, Pair<Int, Node>>()
-            fun bestFor(lid: Int): Pair<Int, Node> = bestByLid.getOrPut(lid) {
-                var bc = Int.MAX_VALUE; var bn = prevs[0]
-                for (p in prevs) {
-                    val v = p.total + dict.connection(p.rid, lid)
-                    if (v < bc) { bc = v; bn = p }
+            var stamp = ++buildStamp
+            if (stamp == Int.MAX_VALUE) {
+                bestStampByLid.fill(0); ridStamp.fill(0); buildStamp = 1; stamp = 1
+            }
+            // Deduplicate prevs by rid (keeping minimum total, earliest on tie) while preserving cross-rid tie order
+            var uniqCount = 0
+            for (pi in 0 until prevs.size) {
+                val p = prevs[pi]
+                val rid = p.rid
+                if (ridStamp[rid] != stamp) {
+                    ridStamp[rid] = stamp
+                    ridBestCost[rid] = p.total
+                    ridBestNode[rid] = p
+                    ridBestPos[rid] = pi
+                    uniqueRids[uniqCount++] = rid
+                } else if (p.total < ridBestCost[rid]) {
+                    ridBestCost[rid] = p.total
+                    ridBestNode[rid] = p
+                    ridBestPos[rid] = pi
                 }
-                bc to bn
             }
             fun place(node: Node) {
-                val (bc, bn) = bestFor(node.lid)
-                node.total = bc + node.cost; node.prev = bn
+                val lid = node.lid
+                if (bestStampByLid[lid] != stamp) {
+                    var bc = Int.MAX_VALUE
+                    var bn: Node = prevs[0]
+                    var bPos = Int.MAX_VALUE
+                    for (u in 0 until uniqCount) {
+                        val rid = uniqueRids[u]
+                        val v = ridBestCost[rid] + dict.connection(rid, lid)
+                        if (v < bc || (v == bc && ridBestPos[rid] < bPos)) {
+                            bc = v; bn = ridBestNode[rid]!!; bPos = ridBestPos[rid]
+                        }
+                    }
+                    bestStampByLid[lid] = stamp
+                    bestCostByLid[lid] = bc
+                    bestNodeByLid[lid] = bn
+                }
+                node.total = bestCostByLid[lid] + node.cost
+                node.prev = bestNodeByLid[lid]
                 ends[node.end].add(node)
             }
-            punctuation(reading[i])?.let { (id, cost) ->
-                place(Node(i, i + 1, -1, reading[i].toString(), id, id, cost))
+            val ch0 = reading[i]
+            punctuation(ch0)?.let { (id, cost) ->
+                place(Node(i, i + 1, -1, ch0.toString(), id, id, cost))
             }
             // numbers read out in kana, as digits (ごげん → 5限); the connection to counters does the rest
             if (numbers) for ((len, digits) in JaNumbers.at(reading, i)) {
@@ -137,30 +195,79 @@ class Converter(
                 place(Node(i, i + len, -1, digits, NUMBER_ID, if (native) COUNTER_ID else NUMBER_ID, numberCost + numberCostPerChar * len))
             }
             val maxLen = minOf(dict.maxReadingLen, n - i)
-            for (len in 1..maxLen) {
-                // one kana of the word with the ゛ / ゜ / 小 the user forgot (one per word; each costs extra)
-                if (marked != null) for (j in i until i + len) {
-                    val forms = Kana.markedForms(reading[j]) ?: continue
-                    for (f in forms) {
-                        marked.setCharAt(j, f)
-                        dict.range(marked, i, len)?.let { vr ->
-                            val fr = marked.substring(i, i + len)
-                            for (e in vr) place(Node(i, i + len, e, null, dict.lid(e), dict.rid(e), dict.cost(e) + forgotPenalty, fr))
-                        }
-                    }
-                    marked.setCharAt(j, reading[j])
+            // Compute incrementally narrowed dictionary prefix ranges for reading[i .. i + len)
+            var pr = dict.prefixStart(ch0)
+            prefixRanges[1] = pr
+            var dictMax = if (Dictionary.isEmptyRange(pr)) 0 else 1
+            if (dictMax == 1) {
+                var len = 2
+                while (len <= maxLen) {
+                    pr = dict.prefixStep(pr, len - 1, reading[i + len - 1], ch0)
+                    if (Dictionary.isEmptyRange(pr)) break
+                    prefixRanges[len] = pr
+                    dictMax = len
+                    len++
                 }
-                val range = dict.range(reading, i, len)
-                val needR = !userEmpty || len == 1 || (range != null && !historyEmpty)
+            }
+            // One kana of the word with the ゛ / ゜ / 小 the user forgot (one per word; each costs extra).
+            // Outer j / inner len visits every (i, end) in the exact same (j, f, e) order as outer len / inner j,
+            // while pruning empty prefix ranges immediately.
+            if (marked != null) {
+                val jLimit = minOf(i + maxLen, i + dictMax + 1)
+                for (j in i until jLimit) {
+                    val forms = Kana.markedForms(reading[j]) ?: continue
+                    val k = j - i
+                    val origJ = reading[j]
+                    for (fi in 0 until forms.length) {
+                        val f = forms[fi]
+                        var mr = when (k) {
+                            0 -> dict.prefixStart(f)
+                            1 -> dict.prefixStep(prefixRanges[1], 1, f, ch0)
+                            else -> dict.prefixStep(prefixRanges[k], k, f)
+                        }
+                        if (Dictionary.isEmptyRange(mr)) continue
+                        marked.setCharAt(j, f)
+                        var len = k + 1
+                        val firstCh = if (k == 0) f else ch0
+                        while (true) {
+                            val rIdx = dict.exactAt(mr, len)
+                            if (rIdx >= 0) {
+                                val fr = marked.substring(i, i + len)
+                                val s0 = dict.entryStart(rIdx)
+                                val s1 = dict.entryEnd(rIdx)
+                                for (e in s0 until s1) {
+                                    place(Node(i, i + len, e, null, dict.lid(e), dict.rid(e), dict.cost(e) + forgotPenalty, fr))
+                                }
+                            }
+                            len++
+                            if (len > maxLen) break
+                            mr = dict.prefixStep(mr, len - 1, reading[i + len - 1], firstCh)
+                            if (Dictionary.isEmptyRange(mr)) break
+                        }
+                        marked.setCharAt(j, origJ)
+                    }
+                }
+            }
+            val lenLimit = if (userEmpty) maxOf(1, dictMax) else maxLen
+            for (len in 1..lenLimit) {
+                val rIdx = if (len <= dictMax) dict.exactAt(prefixRanges[len], len) else -1
+                val needR = !userEmpty || len == 1 || (rIdx >= 0 && !historyEmpty)
                 val r = if (needR) reading.substring(i, i + len) else null
                 val user = if (r == null || userEmpty) emptyList() else userDict.lookup(r)
-                if (range == null && user.isEmpty() && len > 1) continue
+                if (rIdx < 0 && user.isEmpty() && len > 1) continue
                 for (w in user) place(Node(i, i + len, -1, w.surface, w.posId, w.posId, boosted(w)))
-                if (range != null) {
+                if (rIdx >= 0) {
+                    val s0 = dict.entryStart(rIdx)
+                    val s1 = dict.entryEnd(rIdx)
                     val learned = r != null && history.has(r)
-                    val minCost = if (learned) range.minOf { dict.cost(it) } else 0
-                    for (e in range) {
-                        val cost = if (learned) learnedCost(len, dict.cost(e), minCost, boost(r!!, dict.surface(e))) else dict.cost(e)
+                    var minCost = 0
+                    if (learned) {
+                        minCost = Int.MAX_VALUE
+                        for (e in s0 until s1) { val ec = dict.cost(e); if (ec < minCost) minCost = ec }
+                    }
+                    for (e in s0 until s1) {
+                        val ec = dict.cost(e)
+                        val cost = if (learned) learnedCost(len, ec, minCost, boost(r!!, dict.surface(e))) else ec
                         place(Node(i, i + len, e, null, dict.lid(e), dict.rid(e), cost))
                     }
                 }
@@ -185,74 +292,246 @@ class Converter(
         return out
     }
 
-    private class State(val node: Node, val g: Int, val next: State?) {
-        val f get() = node.total + g
+    // Reusable primitive pool + binary min-heap for nBest() (used under synchronized(this))
+    private var stNode = arrayOfNulls<Node>(2048)
+    private var stG = IntArray(2048)
+    private var stF = IntArray(2048)
+    private var stNext = IntArray(2048)
+    private var heapIdx = IntArray(2048)
+    private var heapF = IntArray(2048)
+
+    // L1-resident direct-mapped exact caches for LM bigram/trigram costs (invalidated only if lm.unkScale changes)
+    private val biCacheK = LongArray(64)
+    private val biCacheV = IntArray(64)
+    private val biCacheStamp = IntArray(64)
+    private val triCacheK0 = LongArray(1024)
+    private val triCacheK1 = LongArray(1024)
+    private val triCacheK2 = LongArray(1024)
+    private val triCacheV = IntArray(1024)
+    private val triCacheStamp = IntArray(1024)
+    private var lmCacheStamp = 0
+    private var lmCachedUnkScale = Float.NaN
+
+    private fun ensureLmCache(m: LanguageModel): Int {
+        if (m.unkScale != lmCachedUnkScale) {
+            lmCachedUnkScale = m.unkScale
+            lmCacheStamp++
+            if (lmCacheStamp == 0) {
+                biCacheStamp.fill(0)
+                triCacheStamp.fill(0)
+                lmCacheStamp = 1
+            }
+        }
+        return lmCacheStamp
     }
 
     /** Distinct-surface k-best paths by backward A* over the forward Viterbi costs. */
-    private fun nBest(lat: Lattice, k: Int): List<Pair<List<Node>, Int>> {
-        val pq = PriorityQueue<State>(64, compareBy { it.f })
-        var best = Int.MAX_VALUE
-        for (e in lat.ends[lat.n]) {
-            if (e.total == Int.MAX_VALUE) continue
-            val s = State(e, dict.connection(e.rid, 0), null)
-            best = minOf(best, s.f)
-            pq.add(s)
+    private fun nBest(lat: Lattice, k: Int, maxF: Int = Int.MAX_VALUE): List<Pair<List<Node>, Int>> {
+        var stCount = 0
+        var heapSize = 0
+        var sNode = stNode; var sG = stG; var sF = stF; var sNext = stNext
+        var hIdx = heapIdx; var hF = heapF
+
+        fun push(nd: Node, g: Int, f: Int, next: Int) {
+            val id = stCount++
+            if (id >= sF.size) {
+                val nCap = sF.size shl 1
+                sNode = sNode.copyOf(nCap); stNode = sNode
+                sG = sG.copyOf(nCap); stG = sG
+                sF = sF.copyOf(nCap); stF = sF
+                sNext = sNext.copyOf(nCap); stNext = sNext
+            }
+            sNode[id] = nd; sG[id] = g; sF[id] = f; sNext[id] = next
+            var pos = heapSize++
+            if (pos >= hF.size) {
+                val nCap = hF.size shl 1
+                hIdx = hIdx.copyOf(nCap); heapIdx = hIdx
+                hF = hF.copyOf(nCap); heapF = hF
+            }
+            while (pos > 0) {
+                val parent = (pos - 1) ushr 1
+                if (f >= hF[parent]) break
+                hF[pos] = hF[parent]
+                hIdx[pos] = hIdx[parent]
+                pos = parent
+            }
+            hF[pos] = f
+            hIdx[pos] = id
         }
-        val limit = if (best == Int.MAX_VALUE) Int.MAX_VALUE else best + NBEST_MARGIN
-        val out = ArrayList<Pair<List<Node>, Int>>()
-        val seen = HashSet<String>()
+
+        var best = Int.MAX_VALUE
+        val lastEnds = lat.ends[lat.n]
+        for (i in 0 until lastEnds.size) {
+            val e = lastEnds[i]
+            if (e.total == Int.MAX_VALUE) continue
+            val g = dict.connection(e.rid, 0)
+            val f = e.total + g
+            if (f < best) best = f
+            if (f <= maxF) push(e, g, f, -1)
+        }
+        if (best > maxF) {
+            if (stCount > 0) sNode.fill(null, 0, stCount)
+            return emptyList()
+        }
+        val marginLimit = if (best == Int.MAX_VALUE) Int.MAX_VALUE else best + NBEST_MARGIN
+        val limit = if (maxF < marginLimit) maxF else marginLimit
+        val out = ArrayList<Pair<List<Node>, Int>>(minOf(k, 24))
+        val seen = HashSet<String>(minOf(k * 2, 64))
         var pops = 0
-        while (pq.isNotEmpty() && out.size < k && pops < MAX_POPS) {
-            val s = pq.poll()
+        val sb = StringBuilder()
+        while (heapSize > 0 && out.size < k && pops < MAX_POPS) {
+            val curId = hIdx[0]
+            val curF = hF[0]
+            val last = --heapSize
+            if (last > 0) {
+                val xF = hF[last]
+                val xIdx = hIdx[last]
+                val half = heapSize ushr 1
+                var pos = 0
+                while (pos < half) {
+                    var child = (pos shl 1) + 1
+                    var cF = hF[child]
+                    var cIdx = hIdx[child]
+                    val right = child + 1
+                    if (right < heapSize && hF[right] < cF) {
+                        child = right
+                        cF = hF[right]
+                        cIdx = hIdx[right]
+                    }
+                    if (xF <= cF) break
+                    hF[pos] = cF
+                    hIdx[pos] = cIdx
+                    pos = child
+                }
+                hF[pos] = xF
+                hIdx[pos] = xIdx
+            }
             pops++
-            if (s.node === lat.bos) {
+            val curNode = sNode[curId]!!
+            if (curNode === lat.bos) {
                 val nodes = ArrayList<Node>()
-                var t = s.next
-                while (t != null) { nodes.add(t.node); t = t.next }
-                if (seen.add(nodes.joinToString("") { surfaceOf(it) })) out.add(nodes to s.f)
+                sb.setLength(0)
+                var t = sNext[curId]
+                while (t >= 0) {
+                    val nd = sNode[t]!!
+                    nodes.add(nd)
+                    sb.append(surfaceOf(nd))
+                    t = sNext[t]
+                }
+                if (seen.add(sb.toString())) out.add(nodes to curF)
                 continue
             }
-            val g = s.g + s.node.cost
-            for (p in lat.ends[s.node.start]) {
-                if (p.total == Int.MAX_VALUE) continue
-                val ng = g + dict.connection(p.rid, s.node.lid)
-                if (p.total + ng > limit) continue
-                pq.add(State(p, ng, s))
+            val g = sG[curId] + curNode.cost
+            val lid = curNode.lid
+            val prevList = lat.ends[curNode.start]
+            val prevSize = prevList.size
+            for (i in 0 until prevSize) {
+                val p = prevList[i]
+                val pt = p.total
+                if (pt == Int.MAX_VALUE) continue
+                val ng = g + dict.connection(p.rid, lid)
+                val nf = pt + ng
+                if (nf > limit) continue
+                push(p, ng, nf, curId)
             }
         }
+        if (stCount > 0) sNode.fill(null, 0, stCount)
         return out
     }
 
-    private fun lmScore(nodes: List<Node>, reading: String): Int =
-        lmScore(nodes.size, { hashOf(nodes[it], reading) }, { surfaceOf(nodes[it]) })
+    private fun cachedBosBigram(m: LanguageModel, stamp: Int, h: Long, nd: Node?, reading: String): Int {
+        val slot = ((h xor (h ushr 32)).toInt()) and 63
+        if (biCacheStamp[slot] == stamp && biCacheK[slot] == h) return biCacheV[slot]
+        val ui = if (nd != null) uniIdxOf(nd, reading, m) else m.unigramIndex(h)
+        val v = m.costBigram(LanguageModel.BOS, m.bosUniIdx, h, ui)
+        biCacheK[slot] = h
+        biCacheV[slot] = v
+        biCacheStamp[slot] = stamp
+        return v
+    }
+
+    private fun cachedTrigram(
+        m: LanguageModel, stamp: Int,
+        k0: Long, k1: Long, k2: Long,
+        prevNode: Node?, curNode: Node?, reading: String,
+        curUiHint: Int = -2,
+    ): Int {
+        val mix = (k0 xor (k0 ushr 32)).toInt() * 31 + (k1 xor (k1 ushr 32)).toInt() * 131 + (k2 xor (k2 ushr 32)).toInt()
+        val slot = mix and 1023
+        if (triCacheStamp[slot] == stamp && triCacheK0[slot] == k0 && triCacheK1[slot] == k1 && triCacheK2[slot] == k2) {
+            return triCacheV[slot]
+        }
+        val pi = if (prevNode != null) uniIdxOf(prevNode, reading, m) else m.unigramIndex(k1)
+        val wi = if (curUiHint != -2) curUiHint else if (curNode != null) uniIdxOf(curNode, reading, m) else m.unigramIndex(k2)
+        val v = m.costTrigram(k0, k1, k2, pi, wi)
+        triCacheK0[slot] = k0
+        triCacheK1[slot] = k1
+        triCacheK2[slot] = k2
+        triCacheV[slot] = v
+        triCacheStamp[slot] = stamp
+        return v
+    }
+
+    private fun lmScore(nodes: List<Node>, reading: String): Int {
+        val m = lm ?: return 0
+        val stamp = ensureLmCache(m)
+        var c = 0
+        var prev2 = 0L
+        var prev = LanguageModel.BOS
+        var prevNode: Node? = null
+        var first = true
+        val n = nodes.size
+        for (i in 0 until n) {
+            val nd = nodes[i]
+            val h = hashOf(nd, reading)
+            c += if (first) cachedBosBigram(m, stamp, h, nd, reading)
+                else cachedTrigram(m, stamp, prev2, prev, h, prevNode, nd, reading)
+            first = false
+            prev2 = prev; prev = h; prevNode = nd
+        }
+        c += if (first) cachedBosBigram(m, stamp, LanguageModel.EOS, null, reading)
+            else cachedTrigram(m, stamp, prev2, prev, LanguageModel.EOS, prevNode, null, reading, m.eosUniIdx)
+        var bonus = 0
+        if (!history.isEmpty() && n >= 2) {
+            var prevSurface = surfaceOf(nodes[0])
+            for (i in 1 until n) {
+                val s = surfaceOf(nodes[i])
+                bonus += minOf(history.pair(prevSurface, s), 5) * PAIR_BONUS
+                prevSurface = s
+            }
+        }
+        return (c * lmWeight).toInt() - bonus
+    }
 
     /** [lmScore] of a sentence given as its words (readingLength, surface). */
     private fun lmScoreOf(segs: List<Pair<Int, String>>, reading: String): Int {
-        val offs = IntArray(segs.size); var o = 0
-        for (i in segs.indices) { offs[i] = o; o += segs[i].first }
-        return lmScore(segs.size, { LanguageModel.hash(segs[it].second + '\u0001' + reading.substring(offs[it], offs[it] + segs[it].first)) }, { segs[it].second })
-    }
-
-    private inline fun lmScore(size: Int, hash: (Int) -> Long, surface: (Int) -> String): Int {
         val m = lm ?: return 0
+        val stamp = ensureLmCache(m)
         var c = 0
         var prev2 = 0L
-        var first = true
         var prev = LanguageModel.BOS
-        var prevSurface: String? = null
-        for (i in 0 until size) {
-            val h = hash(i)
-            c += if (first) m.cost(prev, h) else m.cost(prev2, prev, h)
+        var first = true
+        var off = 0
+        val n = segs.size
+        for (i in 0 until n) {
+            val (len, surf) = segs[i]
+            val h = LanguageModel.hash(surf, reading, off, off + len)
+            off += len
+            c += if (first) cachedBosBigram(m, stamp, h, null, reading)
+                else cachedTrigram(m, stamp, prev2, prev, h, null, null, reading)
             first = false
             prev2 = prev; prev = h
         }
-        c += if (first) m.cost(prev, LanguageModel.EOS) else m.cost(prev2, prev, LanguageModel.EOS)
+        c += if (first) cachedBosBigram(m, stamp, LanguageModel.EOS, null, reading)
+            else cachedTrigram(m, stamp, prev2, prev, LanguageModel.EOS, null, null, reading, m.eosUniIdx)
         var bonus = 0
-        for (i in 0 until size) {
-            val s = surface(i)
-            if (prevSurface != null) bonus += minOf(history.pair(prevSurface, s), 5) * PAIR_BONUS
-            prevSurface = s
+        if (!history.isEmpty() && n >= 2) {
+            var prevSurface = segs[0].second
+            for (i in 1 until n) {
+                val s = segs[i].second
+                bonus += minOf(history.pair(prevSurface, s), 5) * PAIR_BONUS
+                prevSurface = s
+            }
         }
         return (c * lmWeight).toInt() - bonus
     }
@@ -313,25 +592,60 @@ class Converter(
         val base = synchronized(this) { checkVersion(); ngramSentences(reading) }
         if (base.size < 2) return false
         val version = cacheVersion
-        // optionally zenz's own greedy output joins the candidates (it can be outside the N-best);
-        // it has no n-gram score, so it gets the worst one plus a penalty
-        // only if it really spells the reading (generation can drop or add characters); the alignment
-        // also gives it word segments, so ◀▶ and learning work on it like on any other candidate.
-        // A generation that merely repeats the reading (in kana) is dropped: the KANA candidates already
-        // offer it, and as a sentence it evicts the real conversions from the top of the list.
-        val gen = if (zenzGenerate && reading.length >= 2) z.generate(reading, context)
-            ?.takeIf { g -> g != reading && g != Kana.toKatakana(reading) && base.none { it.surface == g } }
-            ?.let { g -> align(reading, g) } else null
-        val genSentence = gen?.let { Sentence(it, base.last().score + zenzGenPenalty) }
-        val scored = base + listOfNotNull(genSentence)
-        // re-conversions of the best sentence and of zenz's own: the same call scores them (they share most of
-        // their text with the sentence they come from, so they add little work)
-        val room = minOf(reconvertZenz, ZENZ_MAX_CANDIDATES - scored.size)
-        val extra = if (room <= 0) emptyList() else synchronized(this) {
-            reconversions(reading, listOfNotNull(base.first(), genSentence)).filter { v -> scored.none { it.surface == v.surface } }.take(room)
+        val all: List<Sentence>
+        val nll: FloatArray
+        if (zenzGenerate && reading.length >= 2) {
+            // Score base + base's reconversions AND walk zenz's greedy path in ONE batch pass.
+            // When zenz's greedy output is already in base (or plain kana, ~70-80% of conversions),
+            // this eliminates the separate autoregressive generate() call completely.
+            val baseRoom = minOf(reconvertZenz, ZENZ_MAX_CANDIDATES - base.size)
+            val baseExtra = if (baseRoom <= 0) emptyList() else synchronized(this) {
+                reconversions(reading, listOf(base.first())).filter { v -> base.none { it.surface == v.surface } }.take(baseRoom)
+            }
+            val initial = base + baseExtra
+            val sg = z.scoreAndGenerate(reading, context, initial.map { it.surface }) ?: return false
+            val gen = sg.generated
+                ?.takeIf { g -> g != reading && g != Kana.toKatakana(reading) && base.none { it.surface == g } }
+                ?.let { g -> align(reading, g) }
+            if (gen == null) {
+                all = initial
+                nll = sg.nlls
+            } else {
+                // optionally zenz's own greedy output joins the candidates (it can be outside the N-best);
+                // it has no n-gram score, so it gets the worst one plus a penalty
+                val genSentence = Sentence(gen, base.last().score + zenzGenPenalty)
+                val scored = base + genSentence
+                val room = minOf(reconvertZenz, ZENZ_MAX_CANDIDATES - scored.size)
+                val extra = if (room <= 0) emptyList() else synchronized(this) {
+                    reconversions(reading, listOf(base.first(), genSentence)).filter { v -> scored.none { it.surface == v.surface } }.take(room)
+                }
+                all = scored + extra
+                // Reuse already-computed NLLs from `initial` (and greedy genNll when available);
+                // prompt KV stays hot in seq 0 for any remaining newly added reconversions
+                val knownNll = HashMap<String, Float>(initial.size * 2 + 2)
+                for (i in initial.indices) knownNll[initial[i].surface] = sg.nlls[i]
+                if (!sg.genNll.isNaN()) knownNll.putIfAbsent(genSentence.surface, sg.genNll)
+                val missingIdx = ArrayList<Int>(4)
+                val missingSurfaces = ArrayList<String>(4)
+                nll = FloatArray(all.size)
+                for (i in all.indices) {
+                    val cached = knownNll[all[i].surface]
+                    if (cached != null) nll[i] = cached
+                    else { missingIdx.add(i); missingSurfaces.add(all[i].surface) }
+                }
+                if (missingSurfaces.isNotEmpty()) {
+                    val extraNll = z.score(reading, context, missingSurfaces) ?: return false
+                    for (k in missingIdx.indices) nll[missingIdx[k]] = extraNll[k]
+                }
+            }
+        } else {
+            val room = minOf(reconvertZenz, ZENZ_MAX_CANDIDATES - base.size)
+            val extra = if (room <= 0) emptyList() else synchronized(this) {
+                reconversions(reading, listOf(base.first())).filter { v -> base.none { it.surface == v.surface } }.take(room)
+            }
+            all = base + extra
+            nll = z.score(reading, context, all.map { it.surface }) ?: return false
         }
-        val all = scored + extra
-        val nll = z.score(reading, context, all.map { it.surface }) ?: return false
         val total = FloatArray(all.size) { all[it].score * zenzWeight / 1000f + nll[it] }
         val ranked = all.indices.sortedBy { total[it] }.map { Sentence(all[it].segments, all[it].score, total[it]) }
         synchronized(this) {
@@ -352,29 +666,112 @@ class Converter(
         val prevJ = Array(n + 1) { IntArray(m + 1) { -1 } }
         val seen = Array(n + 1) { BooleanArray(m + 1) }
         seen[0][0] = true
+        val jsBuf = IntArray(m + 1)
+        val dictExact = IntArray(33)
+        val subs = arrayOfNulls<String>(33)
+        val userEmpty = userDict.isEmpty()
+        val hasSingleKanji = singleKanji.isNotEmpty()
+        val hasEn = english.isNotEmpty()
+        val hasSym = symbols.isNotEmpty()
         for (i in 0 until n) {
-            val js = (0..m).filter { seen[i][it] }
-            if (js.isEmpty()) continue
-            // every way a piece of the reading starting here can be written (computed once per position)
-            val ways = ArrayList<Pair<Int, String>>()
-            ways.add(1 to reading[i].toString())
-            for (len in 1..minOf(n - i, 32)) {
-                val r = reading.substring(i, i + len)
-                ways.add(len to r); ways.add(len to Kana.toKatakana(r))
-                dict.range(reading, i, len)?.let { range -> for (e in range) ways.add(len to dict.surface(e)) }
-                userDict.lookup(r).forEach { ways.add(len to it.surface) }
-                english[r]?.forEach { ways.add(len to it) }
-                symbols[r]?.forEach { ways.add(len to it) }
-                JaNumbers.small[r]?.let { ways.add(len to it); ways.add(len to it.map { c -> if (c in '0'..'9') c + 0xFEE0 else c }.joinToString("")) }
-                JaNumbers.words[r]?.let { ways.add(len to it) }
-                // single kanji by their readings: a new word zenz knows but the dictionary lacks (院進, 鬼滅)
-                // is still checked character by character
-                if (len <= 4) kanjiOf(r).forEach { ways.add(len to it) }
+            var jsLen = 0
+            val seenI = seen[i]
+            for (jj in 0..m) if (seenI[jj]) jsBuf[jsLen++] = jj
+            if (jsLen == 0) continue
+            val maxLen = minOf(n - i, 32)
+            // Precompute dictionary exact reading indices via prefix narrowing
+            val ch0 = reading[i]
+            var pr = dict.prefixStart(ch0)
+            var dictMax = 0
+            for (len in 1..maxLen) {
+                if (len == 1) {
+                    if (Dictionary.isEmptyRange(pr)) { dictExact[1] = -1; break }
+                    dictExact[1] = dict.exactAt(pr, 1)
+                    dictMax = 1
+                } else {
+                    pr = dict.prefixStep(pr, len - 1, reading[i + len - 1], ch0)
+                    if (Dictionary.isEmptyRange(pr)) break
+                    dictExact[len] = dict.exactAt(pr, len)
+                    dictMax = len
+                }
             }
-            for (j in js) for ((len, w) in ways) {
-                if (w.isEmpty() || !surface.startsWith(w, j)) continue
-                val i2 = i + len; val j2 = j + w.length
-                if (!seen[i2][j2]) { seen[i2][j2] = true; prevI[i2][j2] = i; prevJ[i2][j2] = j }
+            for (len in dictMax + 1..maxLen) dictExact[len] = -1
+            for (len in 1..maxLen) subs[len] = null
+            fun sub(len: Int): String = subs[len] ?: reading.substring(i, i + len).also { subs[len] = it }
+
+            for (ji in 0 until jsLen) {
+                val j = jsBuf[ji]
+                fun mark(i2: Int, j2: Int) {
+                    if (!seen[i2][j2]) { seen[i2][j2] = true; prevI[i2][j2] = i; prevJ[i2][j2] = j }
+                }
+                if (j < m && surface[j] == ch0) mark(i + 1, j + 1)
+                for (len in 1..maxLen) {
+                    val i2 = i + len
+                    if (j + len <= m) {
+                        var hOk = true
+                        for (k in 0 until len) if (surface[j + k] != reading[i + k]) { hOk = false; break }
+                        if (hOk) mark(i2, j + len)
+                        var kOk = true
+                        for (k in 0 until len) {
+                            val rc = reading[i + k]
+                            val kc = if (rc in 'ぁ'..'ゖ') rc + 0x60 else rc
+                            if (surface[j + k] != kc) { kOk = false; break }
+                        }
+                        if (kOk) mark(i2, j + len)
+                    }
+                    val rIdx = dictExact[len]
+                    if (rIdx >= 0) {
+                        val s0 = dict.entryStart(rIdx)
+                        val s1 = dict.entryEnd(rIdx)
+                        for (e in s0 until s1) {
+                            val sl = dict.surfaceMatchLen(e, surface, j)
+                            if (sl > 0) mark(i2, j + sl)
+                        }
+                    }
+                    val r = sub(len)
+                    if (!userEmpty) for (w in userDict.lookup(r)) {
+                        val ws = w.surface
+                        if (ws.isNotEmpty() && surface.startsWith(ws, j)) mark(i2, j + ws.length)
+                    }
+                    if (hasEn) english[r]?.let { list ->
+                        for (w in list) if (w.isNotEmpty() && surface.startsWith(w, j)) mark(i2, j + w.length)
+                    }
+                    if (hasSym) symbols[r]?.let { list ->
+                        for (w in list) if (w.isNotEmpty() && surface.startsWith(w, j)) mark(i2, j + w.length)
+                    }
+                    JaNumbers.small[r]?.let { num ->
+                        val nl = num.length
+                        if (nl > 0 && j + nl <= m) {
+                            if (surface.startsWith(num, j)) mark(i2, j + nl)
+                            var fwOk = true
+                            for (k in 0 until nl) {
+                                val c = num[k]
+                                val fc = if (c in '0'..'9') c + 0xFEE0 else c
+                                if (surface[j + k] != fc) { fwOk = false; break }
+                            }
+                            if (fwOk) mark(i2, j + nl)
+                        }
+                    }
+                    JaNumbers.words[r]?.let { w ->
+                        if (w.isNotEmpty() && surface.startsWith(w, j)) mark(i2, j + w.length)
+                    }
+                    // single kanji by their readings: a new word zenz knows but the dictionary lacks (院進, 鬼滅)
+                    // is still checked character by character
+                    if (len <= 4 && hasSingleKanji && j < m) {
+                        val sk = singleKanji[r]
+                        if (sk != null) {
+                            val cp = surface.codePointAt(j)
+                            val cpLen = Character.charCount(cp)
+                            var pos = 0
+                            while (pos < sk.length) {
+                                val scp = sk.codePointAt(pos)
+                                val scLen = Character.charCount(scp)
+                                if (scp == cp) { mark(i2, j + cpLen); break }
+                                pos += scLen
+                            }
+                        }
+                    }
+                }
             }
         }
         if (!seen[n][m]) return null
@@ -441,11 +838,14 @@ class Converter(
                 val start = offs[k]; val end = offs[k + span]
                 if (end - start < 2) continue
                 val r = reading.substring(start, end)
-                val cur = segs.subList(k, k + span).joinToString("") { it.second }
+                val cur = if (span == 1) segs[k].second else segs[k].second + segs[k + 1].second
                 for (w in words(r, reconvertPerWord + 1)) {
                     if (w == cur) continue
-                    if (!(m.knows(w + '\u0001' + r) || history.count(r, w) > 0 || userDict.lookup(r).any { it.surface == w })) continue
-                    val v = segs.subList(0, k) + (r.length to w) + segs.subList(k + span, segs.size)
+                    if (!(m.knows(w, r) || history.count(r, w) > 0 || userDict.lookup(r).any { it.surface == w })) continue
+                    val v = ArrayList<Pair<Int, String>>(segs.size - span + 1)
+                    for (t in 0 until k) v.add(segs[t])
+                    v.add(r.length to w)
+                    for (t in k + span until segs.size) v.add(segs[t])
                     res.add(Sentence(v, sen.score + lmScoreOf(v, reading) - base - boost(r, w)))
                 }
             }
@@ -546,18 +946,48 @@ class Converter(
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Sentence?>?) = size > 32
     }
 
+    private fun bestNgramSentence(reading: String, maxF: Int = Int.MAX_VALUE): Sentence? {
+        cache[reading]?.firstOrNull()?.let { return it }
+        val lat = build(reading)
+        val paths = nBest(lat, nbestSearch, maxF)
+        var bestNodes: List<Node>? = null
+        var bestScore = Int.MAX_VALUE
+        for (i in 0 until paths.size) {
+            val (nodes, cost) = paths[i]
+            val sc = cost + lmScore(nodes, reading)
+            if (sc < bestScore) { bestScore = sc; bestNodes = nodes }
+        }
+        return bestNodes?.let { Sentence(toSegments(it), bestScore) }
+    }
+
     /** The repaired reading's best conversion when it reads far more naturally than what was typed, else null. */
     fun slipFix(reading: String): Sentence? {
         if (reading.length < 3) return null
         val missed = missedMaAt
-        val key = reading + "\u0000" + missed.joinToString(",")
+        val key = if (missed.isEmpty()) reading else reading + "\u0000" + missed.joinToString(",")
         synchronized(this) { checkVersion(); if (slipCache.containsKey(key)) return slipCache[key] }
         val alts = slipReadings(reading, missed)
         val res = if (lm == null) null else synchronized(this) {
             val orig = ngramSentences(reading).first()
-            (alts.mapNotNull { a -> ngramSentences(a).firstOrNull() } + listOfNotNull(if (forgotMarkFixes) forgotMarkFix(reading) else null))
-                .filter { it.surface != orig.surface && it.score + slipPenalty < orig.score }
-                .minByOrNull { it.score }
+            val canClamp = !history.hasPairs() && lmWeight >= 0f
+            var bestAlt: Sentence? = null
+            var bestLimit = orig.score - slipPenalty
+            for (i in 0 until alts.size) {
+                val maxF = if (canClamp) bestLimit - 1 else Int.MAX_VALUE
+                val cand = bestNgramSentence(alts[i], maxF) ?: continue
+                if (cand.surface != orig.surface && cand.score < bestLimit) {
+                    bestAlt = cand
+                    bestLimit = cand.score
+                }
+            }
+            if (forgotMarkFixes) {
+                val maxF = if (canClamp) bestLimit - 1 else Int.MAX_VALUE
+                val cand = forgotMarkFix(reading, maxF)
+                if (cand != null && cand.surface != orig.surface && cand.score < bestLimit) {
+                    bestAlt = cand
+                }
+            }
+            bestAlt
         }
         synchronized(this) { slipCache[key] = res }
         return res
@@ -572,12 +1002,20 @@ class Converter(
      * The best conversion that puts back one forgotten ゛ / ゜ / 小, or null. One only: with two the lattice finds
      * far-fetched readings (はくし → ばくし and か → が together: 研究科博士 → 研究が爆死).
      */
-    private fun forgotMarkFix(reading: String): Sentence? {
+    private fun forgotMarkFix(reading: String, maxF: Int = Int.MAX_VALUE): Sentence? {
         val lat = build(reading, forgotMarks = true)
-        return nBest(lat, nbestSearch)
-            .filter { (nodes, _) -> nodes.count { it.fixedReading != null } == 1 }
-            .map { (nodes, cost) -> Sentence(toSegments(nodes), cost + lmScore(nodes, reading)) }
-            .minByOrNull { it.score }
+        val paths = nBest(lat, nbestSearch, maxF)
+        var bestNodes: List<Node>? = null
+        var bestScore = Int.MAX_VALUE
+        for (i in 0 until paths.size) {
+            val (nodes, cost) = paths[i]
+            var fixed = 0
+            for (j in 0 until nodes.size) if (nodes[j].fixedReading != null) { fixed++; if (fixed > 1) break }
+            if (fixed != 1) continue
+            val sc = cost + lmScore(nodes, reading)
+            if (sc < bestScore) { bestScore = sc; bestNodes = nodes }
+        }
+        return bestNodes?.let { Sentence(toSegments(it), bestScore) }
     }
 
     /** Best segmentation. Returns list of (readingLen, surface). */
@@ -715,8 +1153,11 @@ class Converter(
             return diff
         }
         // dictionary words the language model never saw are rarely what is being typed
-        fun plausible(p: Candidate) = lm == null || lm.knows(p.surface + '\u0001' + p.fullReading) ||
-            history.count(p.fullReading!!, p.surface) > 0 || userDict.lookup(p.fullReading).any { w -> w.surface == p.surface }
+        fun plausible(p: Candidate): Boolean {
+            val fr = p.fullReading!!
+            return lm == null || lm.knows(p.surface, fr) ||
+                history.count(fr, p.surface) > 0 || userDict.lookup(fr).any { w -> w.surface == p.surface }
+        }
         fun sentence(s: Sentence) = Candidate(s.surface, n, Candidate.Kind.SENTENCE, s.segments)
         val deferredAlts = ArrayList<Candidate>()
         // the next-best sentence when it is nearly as likely as the lead (a likelier pick than a partial commit)
@@ -778,8 +1219,16 @@ class Converter(
             S.LONG_WORD_PRED to sequence {
                 if (full.isEmpty()) yieldAll(preds.filter(::plausible))
                 else if (lm != null) {
-                    val exact = full.take(3).minOf { lm.unigram(it + '\u0001' + reading) ?: Int.MAX_VALUE }
-                    yieldAll(preds.filter { p -> (lm.unigram(p.surface + '\u0001' + p.fullReading) ?: Int.MAX_VALUE) < exact })
+                    var exact = Int.MAX_VALUE
+                    val lim = minOf(3, full.size)
+                    for (idx in 0 until lim) {
+                        val u = lm.unigramCost(full[idx], reading)
+                        if (u >= 0 && u < exact) exact = u
+                    }
+                    yieldAll(preds.filter { p ->
+                        val u = lm.unigramCost(p.surface, p.fullReading!!)
+                        u >= 0 && u < exact
+                    })
                 }
             },
             // the reading as a whole is a word, but the best guess splits it
@@ -814,11 +1263,22 @@ class Converter(
                 val t = tails.firstOrNull { t ->
                     val tail = reading.substring(t.start)
                     if (t.wordReading.length < tail.length + 2) return@firstOrNull false
-                    val known = lm.unigram(t.word + '\u0001' + t.wordReading)
+                    val known = lm.unigramCost(t.word, t.wordReading)
                     val exact = words(tail, 3)
-                    if (exact.isEmpty()) known != null || history.count(t.wordReading, t.word) > 0
-                    else known != null && known < exact.minOf { lm.unigram(it + '\u0001' + tail) ?: Int.MAX_VALUE } &&
-                        exact.any { lm.knows(it + '\u0001' + tail) }
+                    if (exact.isEmpty()) known >= 0 || history.count(t.wordReading, t.word) > 0
+                    else if (known < 0) false
+                    else {
+                        var minExact = Int.MAX_VALUE
+                        var anyKnown = false
+                        for (w in exact) {
+                            val u = lm.unigramCost(w, tail)
+                            if (u >= 0) {
+                                anyKnown = true
+                                if (u < minExact) minExact = u
+                            }
+                        }
+                        anyKnown && known < minExact
+                    }
                 } ?: return@sequence
                 yieldAll(tailCandidates(listOf(t), n))
             },
@@ -1056,9 +1516,9 @@ class Converter(
     private fun endMark(reading: String, best: Sentence): Char? {
         val m = lm ?: return null
         val (len, word) = best.segments.last()
-        val head = LanguageModel.hash(word + '\u0001' + reading.takeLast(len))
-        if (m.cost(head, LanguageModel.hash("。\u0001。")) > 1000) return null
-        val q = m.cost(head, LanguageModel.hash("？\u0001？")); val e = m.cost(head, LanguageModel.hash("！\u0001！"))
+        val head = LanguageModel.hash(word, reading, reading.length - len, reading.length)
+        if (m.cost(head, HASH_PERIOD) > 1000) return null
+        val q = m.cost(head, HASH_QUESTION); val e = m.cost(head, HASH_EXCLAMATION)
         return if (q <= e) '？' else '！'
     }
 
@@ -1066,13 +1526,14 @@ class Converter(
     private fun phrases(reading: String, best: Sentence): List<Pair<String, String>> {
         val m = lm ?: return emptyList()
         val (len, word) = best.segments.last()
-        if (word == reading.takeLast(len) && word.all { it in 'ぁ'..'ゖ' }) return emptyList() // ends in plain kana: nothing to grow
-        if (!m.knows(word + '\u0001' + reading.takeLast(len))) return emptyList() // half-typed word (兼キュ): wait
+        val rFrom = reading.length - len
+        if (word.length == len && reading.regionMatches(rFrom, word, 0, len) && word.all { it in 'ぁ'..'ゖ' }) return emptyList() // ends in plain kana: nothing to grow
+        val head = LanguageModel.hash(word, reading, rFrom, reading.length)
+        if (!m.knows(head)) return emptyList() // half-typed word (兼キュ): wait
         val key = reading + "\u0000" + best.surface
         synchronized(phraseCache) { phraseCache[key]?.let { return it } }
-        val head = LanguageModel.hash(word + '\u0001' + reading.takeLast(len))
         val res = phraseTails.asSequence()
-            .map { t -> t to m.cost(head, LanguageModel.hash(t + '\u0001' + t)) }
+            .map { t -> t to m.cost(head, LanguageModel.hash(t, t)) }
             .sortedBy { it.second }.take(3)
             .mapNotNull { (t, _) ->
                 val c = sentences(reading + t).firstOrNull()?.surface ?: return@mapNotNull null
@@ -1085,29 +1546,66 @@ class Converter(
 
     // from one character the whole range of readings is scanned once and kept
     private val firstCharPredictions = HashMap<String, List<Triple<String, String, Int>>>()
+    private val dictPredCache = object : LinkedHashMap<String, List<Triple<String, String, Int>>>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<Triple<String, String, Int>>>?) = size > 64
+    }
 
     private fun dictPredictions(reading: String): List<Triple<String, String, Int>> {
         val one = reading.length == 1
         if (one) synchronized(firstCharPredictions) { firstCharPredictions[reading]?.let { return it } }
-        val kanaOk = { r: String, s: String -> !s.all { it in 'ぁ'..'ゖ' } || r.length - reading.length >= (if (reading.length >= 3) 1 else 2) }
-        val all = dict.completions(reading, maxExtra = if (one) 4 else 6, limit = if (lm == null) 24 else Int.MAX_VALUE,
-            pos = { predictIds == null || it in predictIds }, scan = if (one) Int.MAX_VALUE else 4000)
+        else synchronized(dictPredCache) { dictPredCache[reading]?.let { return it } }
+        val allowed = predictAllowed
+        val posOk: (Int) -> Boolean = if (allowed == null) { _ -> true } else { id -> id >= 0 && id < allowed.size && allowed[id] }
+        val pLen = reading.length
+        val minExtra = if (pLen >= 3) 1 else 2
         val res = if (lm != null) {
             // ranked by how often the language model's corpus uses the word (its unigram cost), which already
             // favours short words; a word the model never saw ranks by its dictionary cost plus a margin.
             // Dictionary costs put names and rare compounds first: on the author's log (12/04) ksr 1.8 -> 2.8 dev
-            all.map { (r, sf, cost) -> Triple(r, sf, lm.unigram(sf + '\u0001' + r) ?: (cost + 2000)) }
-                .filter { (r, s, _) -> kanaOk(r, s) }
-                .sortedBy { it.third }
-                .take(8)
+            val topR = IntArray(8)
+            val topE = IntArray(8)
+            val topScore = IntArray(8)
+            val topDict = IntArray(8)
+            var count = 0
+            dict.forEachCompletion(reading, maxExtra = if (one) 4 else 6, pos = posOk, scan = if (one) Int.MAX_VALUE else 4000) { rIdx, eIdx ->
+                val extra = dict.readingLen(rIdx) - pLen
+                if (extra >= minExtra || !dict.isSurfaceHiragana(eIdx)) {
+                    val dCost = dict.cost(eIdx)
+                    val u = lm.unigramCost(dict.hashForLm(rIdx, eIdx))
+                    val score = if (u >= 0) u else dCost + 2000
+                    if (count < 8 || score < topScore[7] || (score == topScore[7] && dCost < topDict[7])) {
+                        var pos = count
+                        if (pos == 8) pos = 7 else count++
+                        while (pos > 0) {
+                            val prevScore = topScore[pos - 1]
+                            if (score < prevScore || (score == prevScore && dCost < topDict[pos - 1])) {
+                                topScore[pos] = prevScore
+                                topDict[pos] = topDict[pos - 1]
+                                topR[pos] = topR[pos - 1]
+                                topE[pos] = topE[pos - 1]
+                                pos--
+                            } else break
+                        }
+                        topScore[pos] = score
+                        topDict[pos] = dCost
+                        topR[pos] = rIdx
+                        topE[pos] = eIdx
+                    }
+                }
+            }
+            val out = ArrayList<Triple<String, String, Int>>(count)
+            for (k in 0 until count) out.add(Triple(dict.reading(topR[k]), dict.surface(topE[k]), topScore[k]))
+            out
         } else {
             // short completions first: each extra character costs a bit
+            val all = dict.completions(reading, maxExtra = if (one) 4 else 6, limit = 24, pos = posOk, scan = if (one) Int.MAX_VALUE else 4000)
             all.filter { it.third < (if (one) 6000 else 7500) }
-                .filter { (r, s, _) -> kanaOk(r, s) }
-                .sortedBy { (r, _, cost) -> cost + 350 * (r.length - reading.length) }
+                .filter { (r, s, _) -> !s.all { it in 'ぁ'..'ゖ' } || r.length - pLen >= minExtra }
+                .sortedBy { (r, _, cost) -> cost + 350 * (r.length - pLen) }
                 .take(8)
         }
         if (one) synchronized(firstCharPredictions) { firstCharPredictions[reading] = res }
+        else synchronized(dictPredCache) { dictPredCache[reading] = res }
         return res
     }
 
@@ -1168,5 +1666,8 @@ class Converter(
         const val PAIR_BONUS = 800
         /** How much worse an alternative sentence's connection chain may be before it leaves the bar (see [candidates]). */
         const val ALT_STRUCTURE_GAP = 1500
+        private val HASH_PERIOD = LanguageModel.hash("。\u0001。")
+        private val HASH_QUESTION = LanguageModel.hash("？\u0001？")
+        private val HASH_EXCLAMATION = LanguageModel.hash("！\u0001！")
     }
 }

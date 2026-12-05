@@ -38,6 +38,7 @@ class UserHistory {
 
     @Synchronized fun has(reading: String) = reading in readings
     @Synchronized fun isEmpty() = pos.isEmpty() && neg.isEmpty()
+    @Synchronized fun hasPairs() = pairs.isNotEmpty()
     @Synchronized fun count(reading: String, surface: String) = pos[key(reading, surface)] ?: 0
 
     /** Cost bonus in Mozc cost units: positive = preferred, negative = passed over. */

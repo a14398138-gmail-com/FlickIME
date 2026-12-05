@@ -106,7 +106,40 @@ class KeyboardView(context: Context, private val listener: Listener, private val
         setMeasuredDimension(w, (layout.rows * layout.rowHeightDp * rowScale * dp).toInt())
     }
 
+    private var cachedRects: Array<RectF> = emptyArray()
+    private var cachedLayout: KeyLayout? = null
+    private var cachedW = -1
+    private var cachedH = -1
+    private var cachedFloatScale = -1f
+    private var cachedLand = false
+    private val drawRect = RectF()
+    private val trailPath = Path()
+    private val neckPath = Path()
+    private val popupRect = RectF()
+    private val lpBgRect = RectF()
+    private val lpCellRect = RectF()
+    private val lpSelRect = RectF()
+
+    private fun ensureRects(): Array<RectF> {
+        val land = landscape
+        if (cachedLayout === layout && cachedW == width && cachedH == height &&
+            cachedFloatScale == floatScale && cachedLand == land) return cachedRects
+        val keys = layout.keys
+        val rh = height / layout.rows.toFloat()
+        val m = (if (layout.glide) 2.5f else 3f) * dp + (if (theme.glass) 1f * dp else 0f)
+        val cw = contentWidth; val cl = contentLeft
+        cachedRects = Array(keys.size) { i ->
+            val k = keys[i]
+            RectF(cl + k.x * cw + m, k.row * rh + m, cl + (k.x + k.w) * cw - m, (k.row + k.rowSpan) * rh - m)
+        }
+        cachedLayout = layout; cachedW = width; cachedH = height; cachedFloatScale = floatScale; cachedLand = land
+        return cachedRects
+    }
+
     private fun rectOf(k: KeyDef): RectF {
+        val rects = ensureRects()
+        val idx = layout.keys.indexOf(k)
+        if (idx >= 0) return rects[idx]
         val rh = height / layout.rows.toFloat()
         val m = (if (layout.glide) 2.5f else 3f) * dp + (if (theme.glass) 1f * dp else 0f)
         val cw = contentWidth; val cl = contentLeft
@@ -118,11 +151,22 @@ class KeyboardView(context: Context, private val listener: Listener, private val
 
     override fun onDraw(canvas: Canvas) {
         if (!theme.glass) canvas.drawColor(theme.background)
-        for (k in layout.keys) {
-            val r = rectOf(k)
-            if (k === pressed && !gliding && theme.glass) r.inset(-1.5f * dp, -1.5f * dp) // glass "lifts" when pressed
+        val keys = layout.keys
+        val rects = ensureRects()
+        val lift = -1.5f * dp
+        var pressedRect: RectF? = null
+        for (i in keys.indices) {
+            val k = keys[i]
+            val baseRect = rects[i]
+            val isPressed = k === pressed && !gliding
+            if (isPressed) pressedRect = baseRect
+            val r = if (isPressed && theme.glass) {
+                drawRect.set(baseRect)
+                drawRect.inset(lift, lift) // glass "lifts" when pressed
+                drawRect
+            } else baseRect
             theme.drawKey(canvas, r, when {
-                k === pressed && !gliding -> Theme.Kind.PRESSED
+                isPressed -> Theme.Kind.PRESSED
                 k.primary -> Theme.Kind.PRIMARY
                 k.action == Action.Shift && (shift > 0 || shiftHoldId >= 0) -> Theme.Kind.PRESSED
                 k.accent -> Theme.Kind.ACCENT
@@ -150,12 +194,16 @@ class KeyboardView(context: Context, private val listener: Listener, private val
             }
         }
         pressed?.let { k ->
-            if (!gliding && !layout.glide && k.action == Action.Input && k.flicks.size > 1) drawFlickPopup(canvas, rectOf(k), k)
+            if (!gliding && !layout.glide && k.action == Action.Input && k.flicks.size > 1) {
+                drawFlickPopup(canvas, pressedRect ?: rectOf(k), k)
+            }
         }
         if (lpOpen) drawLongPress(canvas)
         if (gliding && trail.size > 1) {
-            val p = Path().apply { moveTo(trail[0].x, trail[0].y); for (i in 1 until trail.size) lineTo(trail[i].x, trail[i].y) }
-            canvas.drawPath(p, trailPaint)
+            trailPath.rewind()
+            trailPath.moveTo(trail[0].x, trail[0].y)
+            for (i in 1 until trail.size) trailPath.lineTo(trail[i].x, trail[i].y)
+            canvas.drawPath(trailPath, trailPaint)
         }
     }
 
@@ -187,42 +235,38 @@ class KeyboardView(context: Context, private val listener: Listener, private val
      * in the direction of the finger.
      */
     private fun drawFlickPopup(c: Canvas, r: RectF, k: KeyDef) {
+        if (dir == 0) return // only the character being pulled is shown
+        val ch = k.flicks.getOrNull(dir) ?: k.flicks[0] ?: return
         val cx = r.centerX(); val cy = r.centerY()
         val size = minOf(r.width(), r.height()) * 0.92f
         val rad = size / 2
         val gapX = r.width() * 0.5f + rad * 0.55f
         val gapY = r.height() * 0.5f + rad * 0.55f
         val minY = -topHeadroom + rad + 2 * dp
-        val vec = arrayOf(0f to 0f, -1f to 0f, 0f to -1f, 1f to 0f, 0f to 1f)
-
-        if (dir == 0) return // only the character being pulled is shown
-        val ch = k.flicks.getOrNull(dir) ?: k.flicks[0] ?: return
-        val (vx, vy) = vec[dir]
+        val vx = FLICK_VX[dir]; val vy = FLICK_VY[dir]
         // pull: the bubble follows the finger a little further than the guide position
-        val pull = if (dir == 0) 0f else {
-            val dist = kotlin.math.hypot(curX - downX, curY - downY)
-            (dist / (r.width() * 1.2f)).coerceIn(0f, 1f)
-        }
+        val dx = curX - downX; val dy = curY - downY
+        val dist = kotlin.math.sqrt(dx * dx + dy * dy)
+        val pull = (dist / (r.width() * 1.2f)).coerceIn(0f, 1f)
         val bx = cx + vx * (gapX + pull * rad * 0.35f)
         val by = maxOf(minY, cy + vy * (gapY + pull * rad * 0.35f))
         bubblePaint.color = theme.popupFill
-        if (dir != 0) {
-            // the stretched "neck" between the key and the bubble
-            val neck = Path()
-            val w0 = (if (vx != 0f) r.height() else r.width()) * 0.32f
-            val w1 = rad * 0.8f
-            if (vx != 0f) {
-                val x0 = cx + vx * r.width() * 0.25f
-                neck.moveTo(x0, cy - w0); neck.lineTo(bx, by - w1); neck.lineTo(bx, by + w1); neck.lineTo(x0, cy + w0)
-            } else {
-                val y0 = cy + vy * r.height() * 0.25f
-                neck.moveTo(cx - w0, y0); neck.lineTo(bx - w1, by); neck.lineTo(bx + w1, by); neck.lineTo(cx + w0, y0)
-            }
-            neck.close()
-            c.drawPath(neck, bubblePaint)
+        // the stretched "neck" between the key and the bubble
+        neckPath.rewind()
+        val w0 = (if (vx != 0f) r.height() else r.width()) * 0.32f
+        val w1 = rad * 0.8f
+        if (vx != 0f) {
+            val x0 = cx + vx * r.width() * 0.25f
+            neckPath.moveTo(x0, cy - w0); neckPath.lineTo(bx, by - w1); neckPath.lineTo(bx, by + w1); neckPath.lineTo(x0, cy + w0)
+        } else {
+            val y0 = cy + vy * r.height() * 0.25f
+            neckPath.moveTo(cx - w0, y0); neckPath.lineTo(bx - w1, by); neckPath.lineTo(bx + w1, by); neckPath.lineTo(cx + w0, y0)
         }
-        val big = if (dir == 0) rad * 1.05f else rad * (1f + 0.12f * pull)
-        c.drawRoundRect(RectF(bx - big, by - big, bx + big, by + big), big * 0.45f, big * 0.45f, bubblePaint)
+        neckPath.close()
+        c.drawPath(neckPath, bubblePaint)
+        val big = rad * (1f + 0.12f * pull)
+        popupRect.set(bx - big, by - big, bx + big, by + big)
+        c.drawRoundRect(popupRect, big * 0.45f, big * 0.45f, bubblePaint)
         bubbleText.color = theme.popupText; bubbleText.alpha = 255
         bubbleText.textSize = 30 * dp
         c.drawText(ch, bx, by + bubbleText.textSize / 3, bubbleText)
@@ -232,9 +276,17 @@ class KeyboardView(context: Context, private val listener: Listener, private val
 
     private fun keyWidth() = width / 13f
 
-    private fun centers(): Map<Char, GlideDecoder.P> = layout.keys.mapNotNull { k ->
-        k.letter?.let { ch -> rectOf(k).let { r -> ch to GlideDecoder.P(r.centerX(), r.centerY()) } }
-    }.toMap()
+    private fun centers(): Map<Char, GlideDecoder.P> {
+        val rects = ensureRects()
+        val out = HashMap<Char, GlideDecoder.P>(32)
+        val keys = layout.keys
+        for (i in keys.indices) {
+            val ch = keys[i].letter ?: continue
+            val r = rects[i]
+            out[ch] = GlideDecoder.P(r.centerX(), r.centerY())
+        }
+        return out
+    }
 
     // ---- long-press popup (English keyboard) ----
     private var lpOpen = false
@@ -278,18 +330,22 @@ class KeyboardView(context: Context, private val listener: Listener, private val
         val radius = 10 * dp
         lpPaint.color = theme.popupGuide
         lpPaint.alpha = 250
-        c.drawRoundRect(RectF(lpLeft, lpTop, lpLeft + lpCell * lpCols, lpTop + lpCellH * lpRows), radius, radius, lpPaint)
+        lpBgRect.set(lpLeft, lpTop, lpLeft + lpCell * lpCols, lpTop + lpCellH * lpRows)
+        c.drawRoundRect(lpBgRect, radius, radius, lpPaint)
+        val inset = 2 * dp
+        val selRadius = radius * 0.8f
         lpOptions.forEachIndexed { i, o ->
             // first row sits right above the key, further rows stack upwards
             val col = i % lpCols; val row = lpRows - 1 - i / lpCols
-            val cell = RectF(lpLeft + col * lpCell, lpTop + row * lpCellH, lpLeft + (col + 1) * lpCell, lpTop + (row + 1) * lpCellH)
+            lpCellRect.set(lpLeft + col * lpCell, lpTop + row * lpCellH, lpLeft + (col + 1) * lpCell, lpTop + (row + 1) * lpCellH)
             if (i == lpIndex) {
                 lpPaint.color = theme.popupFill
-                c.drawRoundRect(RectF(cell.left + 2 * dp, cell.top + 2 * dp, cell.right - 2 * dp, cell.bottom - 2 * dp), radius * 0.8f, radius * 0.8f, lpPaint)
+                lpSelRect.set(lpCellRect.left + inset, lpCellRect.top + inset, lpCellRect.right - inset, lpCellRect.bottom - inset)
+                c.drawRoundRect(lpSelRect, selRadius, selRadius, lpPaint)
             }
             labelPaint.color = if (i == lpIndex) theme.popupText else textColor
             labelPaint.textSize = 22 * dp
-            c.drawText(o, cell.centerX(), cell.centerY() + labelPaint.textSize / 3, labelPaint)
+            c.drawText(o, lpCellRect.centerX(), lpCellRect.centerY() + labelPaint.textSize / 3, labelPaint)
         }
     }
 
@@ -301,8 +357,22 @@ class KeyboardView(context: Context, private val listener: Listener, private val
 
     private fun begin(x: Float, y: Float) {
         // touches in the gaps between keys go to the nearest key
-        pressed = layout.keys.firstOrNull { rectOf(it).contains(x, y) }
-            ?: layout.keys.minByOrNull { val r = rectOf(it); hypot(r.centerX() - x, r.centerY() - y) }
+        val keys = layout.keys
+        val rects = ensureRects()
+        var hit: KeyDef? = null
+        for (i in keys.indices) {
+            if (rects[i].contains(x, y)) { hit = keys[i]; break }
+        }
+        if (hit == null && keys.isNotEmpty()) {
+            var bestDist = Float.MAX_VALUE
+            for (i in keys.indices) {
+                val r = rects[i]
+                val dx = r.centerX() - x; val dy = r.centerY() - y
+                val d2 = dx * dx + dy * dy
+                if (d2 < bestDist) { bestDist = d2; hit = keys[i] }
+            }
+        }
+        pressed = hit
         downX = x; downY = y; curX = x; curY = y; dir = 0; gliding = false
         spaceDrag = false; spaceAnchorX = x
         trail.clear(); trail.add(GlideDecoder.P(x, y))
@@ -397,18 +467,22 @@ class KeyboardView(context: Context, private val listener: Listener, private val
                     return true
                 }
                 val dx = x - downX; val dy = y - downY
+                val d2 = dx * dx + dy * dy
                 if (layout.glide) {
                     if (e.pointerCount == 1) for (h in 0 until e.historySize) trail.add(GlideDecoder.P(e.getHistoricalX(h), e.getHistoricalY(h)))
                     trail.add(GlideDecoder.P(x, y))
-                    if (!gliding && pressed?.letter != null && hypot(dx, dy) > keyWidth() * 0.7f) { gliding = true; repeat.removeCallbacks(longPress) }
+                    val gThresh = keyWidth() * 0.7f
+                    if (!gliding && pressed?.letter != null && d2 > gThresh * gThresh) { gliding = true; repeat.removeCallbacks(longPress) }
                     if (gliding) invalidate()
                 } else {
-                    val nd = if (hypot(dx, dy) < flickThresholdDp * dp) 0
+                    val fThresh = flickThresholdDp * dp
+                    val nd = if (d2 < fThresh * fThresh) 0
                     else if (abs(dx) > abs(dy)) (if (dx < 0) 1 else 3) else (if (dy < 0) 2 else 4)
+                    val prevDir = dir
                     if (nd != dir) dir = nd
                     // a flick under way is not a long-press (the digits have both)
                     if (nd != 0 && lpOptions.isEmpty()) repeat.removeCallbacks(longPress)
-                    if (pressed?.flicks?.size ?: 0 > 1) redraw()
+                    if ((dir != 0 || prevDir != 0) && (pressed?.flicks?.size ?: 0) > 1) redraw()
                 }
             }
             MotionEvent.ACTION_POINTER_UP -> {
@@ -459,4 +533,9 @@ class KeyboardView(context: Context, private val listener: Listener, private val
 
     /** Letters should be capitalised for the next glided word? */
     val glideCaps: Boolean get() = shift > 0
+
+    companion object {
+        private val FLICK_VX = floatArrayOf(0f, -1f, 0f, 1f, 0f)
+        private val FLICK_VY = floatArrayOf(0f, 0f, -1f, 0f, 1f)
+    }
 }

@@ -16,8 +16,11 @@ class LanguageModel(buf: ByteBuffer) {
     private val nBi: Int
     private val step: Float
     val unkCost: Int
+    private var scaledUnk: Int
     /** Scale on the unknown-word cost (tuning knob). */
     var unkScale = 1f
+        set(v) { field = v; scaledUnk = (unkCost * v).toInt() }
+    private val deqTable: IntArray
     private val uniKeys: Int
     private val uniP: Int
     private val uniB: Int
@@ -29,6 +32,8 @@ class LanguageModel(buf: ByteBuffer) {
     private val ctxB: Int
     private val triKeys: Int
     private val triP: Int
+    val bosUniIdx: Int
+    val eosUniIdx: Int
 
     init {
         val magic = b.getInt(0)
@@ -37,6 +42,8 @@ class LanguageModel(buf: ByteBuffer) {
         nBi = b.getInt(8)
         step = b.getFloat(12)
         unkCost = b.getInt(16)
+        scaledUnk = unkCost
+        deqTable = IntArray(256) { (it * step * 1000f).toInt() }
         val v2 = magic == MAGIC2
         nCtx = if (v2) b.getInt(24) else 0
         nTri = if (v2) b.getInt(28) else 0
@@ -49,6 +56,8 @@ class LanguageModel(buf: ByteBuffer) {
         ctxB = ctxKeys + 4 * nCtx
         triKeys = ctxB + nCtx
         triP = triKeys + 4 * nTri
+        bosUniIdx = find(uniKeys, nUni, fold(BOS))
+        eosUniIdx = find(uniKeys, nUni, fold(EOS))
     }
 
     val hasTrigrams get() = nTri > 0
@@ -58,50 +67,106 @@ class LanguageModel(buf: ByteBuffer) {
         if (nTri == 0) return cost(hv, hw)
         val ctx = mix64(hu, hv)
         val ti = find(triKeys, nTri, mix64(ctx, hw).toInt())
-        if (ti >= 0) return deq(b.get(triP + ti))
+        if (ti >= 0) return deqTable[b.get(triP + ti).toInt() and 0xFF]
         val ci = find(ctxKeys, nCtx, ctx.toInt())
-        return (if (ci >= 0) deq(b.get(ctxB + ci)) else 0) + cost(hv, hw)
+        return (if (ci >= 0) deqTable[b.get(ctxB + ci).toInt() and 0xFF] else 0) + cost(hv, hw)
     }
 
+    /** Trigram cost using pre-looked-up unigram indices [pi] (for [hv]) and [wi] (for [hw]). */
+    fun costTrigram(hu: Long, hv: Long, hw: Long, pi: Int, wi: Int): Int {
+        if (nTri == 0) return costBigram(hv, pi, hw, wi)
+        val ctx = mix64(hu, hv)
+        val ti = find(triKeys, nTri, mix64(ctx, hw).toInt())
+        if (ti >= 0) return deqTable[b.get(triP + ti).toInt() and 0xFF]
+        val ci = find(ctxKeys, nCtx, ctx.toInt())
+        return (if (ci >= 0) deqTable[b.get(ctxB + ci).toInt() and 0xFF] else 0) + costBigram(hv, pi, hw, wi)
+    }
+
+    /** Bigram cost using pre-looked-up unigram indices [pi] (for [hp]) and [wi] (for [hw]). */
+    fun costBigram(hp: Long, pi: Int, hw: Long, wi: Int): Int {
+        val backoff = if (pi >= 0) deqTable[b.get(uniB + pi).toInt() and 0xFF] else 0
+        if (wi < 0) return backoff + scaledUnk
+        if (pi >= 0) {
+            val bi = find(biKeys, nBi, mix(hp, hw))
+            if (bi >= 0) return deqTable[b.get(biP + bi).toInt() and 0xFF]
+        }
+        return backoff + deqTable[b.get(uniP + wi).toInt() and 0xFF]
+    }
+
+    /** Interpolation + galloping binary search over uniformly distributed sorted 32-bit hash keys. */
     private fun find(base: Int, n: Int, key: Int): Int {
-        var lo = 0
-        var hi = n - 1
+        if (n <= 0) return -1
+        var est = (((key.toLong() + 0x80000000L) * n.toLong()) ushr 32).toInt()
+        if (est >= n) est = n - 1
+        val v = b.getInt(base + (est shl 2))
+        if (v == key) return est
+        var lo: Int
+        var hi: Int
+        if (v < key) {
+            lo = est + 1
+            var jump = 256
+            var probe = est + jump
+            while (probe < n) {
+                val pv = b.getInt(base + (probe shl 2))
+                if (pv == key) return probe
+                if (pv > key) break
+                lo = probe + 1
+                jump = jump shl 1
+                probe += jump
+            }
+            hi = if (probe < n) probe - 1 else n - 1
+        } else {
+            hi = est - 1
+            var jump = 256
+            var probe = est - jump
+            while (probe >= 0) {
+                val pv = b.getInt(base + (probe shl 2))
+                if (pv == key) return probe
+                if (pv < key) break
+                hi = probe - 1
+                jump = jump shl 1
+                probe -= jump
+            }
+            lo = if (probe >= 0) probe + 1 else 0
+        }
         while (lo <= hi) {
             val mid = (lo + hi) ushr 1
-            val v = b.getInt(base + 4 * mid)
+            val mv = b.getInt(base + (mid shl 2))
             when {
-                v < key -> lo = mid + 1
-                v > key -> hi = mid - 1
+                mv < key -> lo = mid + 1
+                mv > key -> hi = mid - 1
                 else -> return mid
             }
         }
         return -1
     }
 
-    private fun deq(x: Byte): Int = ((x.toInt() and 0xFF) * step * 1000f).toInt()
+    fun unigramIndex(h: Long): Int = find(uniKeys, nUni, fold(h))
 
     fun cost(prev: String, word: String): Int = cost(hash(prev), hash(word))
 
     /** Cost of [hw] following [hp] (both from [hash]). */
-    fun cost(hp: Long, hw: Long): Int {
-        val pi = find(uniKeys, nUni, fold(hp))
-        val backoff = if (pi >= 0) deq(b.get(uniB + pi)) else 0
-        val wi = find(uniKeys, nUni, fold(hw))
-        if (wi < 0) return backoff + (unkCost * unkScale).toInt()
-        if (pi >= 0) {
-            val bi = find(biKeys, nBi, mix(hp, hw))
-            if (bi >= 0) return deq(b.get(biP + bi))
-        }
-        return backoff + deq(b.get(uniP + wi))
-    }
+    fun cost(hp: Long, hw: Long): Int = costBigram(hp, unigramIndex(hp), hw, unigramIndex(hw))
 
     fun knows(word: String) = find(uniKeys, nUni, fold(hash(word))) >= 0
+    fun knows(h: Long) = find(uniKeys, nUni, fold(h)) >= 0
+    fun knows(surface: CharSequence, reading: CharSequence, rFrom: Int = 0, rEnd: Int = reading.length): Boolean =
+        find(uniKeys, nUni, fold(hash(surface, reading, rFrom, rEnd))) >= 0
 
     /** Unigram cost of [word] (surface + '\u0001' + reading), or null when the model has not seen it. */
     fun unigram(word: String): Int? {
         val wi = find(uniKeys, nUni, fold(hash(word)))
-        return if (wi < 0) null else deq(b.get(uniP + wi))
+        return if (wi < 0) null else deqTable[b.get(uniP + wi).toInt() and 0xFF]
     }
+
+    /** Unigram cost for precomputed 64-bit hash [h], or -1 when unseen (avoids Int boxing). */
+    fun unigramCost(h: Long): Int {
+        val wi = find(uniKeys, nUni, fold(h))
+        return if (wi < 0) -1 else deqTable[b.get(uniP + wi).toInt() and 0xFF]
+    }
+
+    fun unigramCost(surface: CharSequence, reading: CharSequence, rFrom: Int = 0, rEnd: Int = reading.length): Int =
+        unigramCost(hash(surface, reading, rFrom, rEnd))
 
     companion object {
         const val MAGIC = 0x314D4C46 // "FLM1": bigrams
@@ -112,9 +177,21 @@ class LanguageModel(buf: ByteBuffer) {
         /** FNV-1a 64 over UTF-16 code units (must match tools/build_lm.py). */
         fun hash(s: String): Long {
             var h = -3750763034362895579L // 0xcbf29ce484222325
-            for (c in s) {
-                h = h xor c.code.toLong()
-                h *= 1099511628211L
+            for (i in 0 until s.length) {
+                h = (h xor s[i].code.toLong()) * 1099511628211L
+            }
+            return h
+        }
+
+        /** Allocation-free FNV-1a 64 of surface + '\u0001' + reading[rFrom, rEnd). */
+        fun hash(surface: CharSequence, reading: CharSequence, rFrom: Int = 0, rEnd: Int = reading.length): Long {
+            var h = -3750763034362895579L
+            for (i in 0 until surface.length) {
+                h = (h xor surface[i].code.toLong()) * 1099511628211L
+            }
+            h = (h xor 1L) * 1099511628211L
+            for (i in rFrom until rEnd) {
+                h = (h xor reading[i].code.toLong()) * 1099511628211L
             }
             return h
         }
