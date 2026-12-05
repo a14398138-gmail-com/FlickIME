@@ -67,7 +67,9 @@ class GlassPreview(context: Context) : View(context) {
             } else {
                 label.clearShadowLayer()
             }
-            c.drawText(s, r.centerX(), r.centerY() + label.textSize / 3, label)
+            val icon = LineIcons.forKeyLabel(s)
+            if (icon != null) LineIcons.draw(c, icon, r.centerX(), r.centerY(), label.textSize * 1.05f, label)
+            else c.drawText(s, r.centerX(), r.centerY() + label.textSize / 3, label)
         }
     }
 }

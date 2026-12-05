@@ -29,7 +29,9 @@ class CandidateBin(private val onDrop: (Candidate) -> Unit) {
     fun attach(ctx: Context, body: FrameLayout, theme: Theme, fg: Int) {
         this.body = body; this.theme = theme; dp = ctx.resources.displayMetrics.density
         trashView = TextView(ctx).apply {
-            text = "🗑\nここで離すと削除"; gravity = Gravity.CENTER
+            text = "ここで離すと削除"; gravity = Gravity.CENTER
+            val ic = IconDrawable(LineIcons.I.TRASH, fg, 26 * dp).apply { setBounds(0, 0, (26 * dp).toInt(), (26 * dp).toInt()) }
+            setCompoundDrawablesRelative(null, ic, null, null); compoundDrawablePadding = (4 * dp).toInt()
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f); setTextColor(fg)
             visibility = View.GONE; elevation = 8 * dp
         }

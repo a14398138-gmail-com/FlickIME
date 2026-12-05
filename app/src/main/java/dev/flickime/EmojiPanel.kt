@@ -114,14 +114,16 @@ class EmojiPanel(
             LayoutParams(LayoutParams.MATCH_PARENT, (40 * dp).toInt()))
         addView(scroll, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
         val bottom = LinearLayout(context).apply { orientation = HORIZONTAL }
-        fun key(label: String, weight: Float, onClick: () -> Unit) = TextView(context).apply {
-            text = label; gravity = Gravity.CENTER; setTextColor(theme.text)
+        fun key(label: String, weight: Float, icon: dev.flickime.LineIcons.I? = null, onClick: () -> Unit) = TextView(context).apply {
+            gravity = Gravity.CENTER; setTextColor(theme.text)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+            if (icon != null) { foreground = dev.flickime.IconDrawable(icon, theme.text, 22 * dp); contentDescription = label }
+            else text = label
             setOnClickListener { onClick() }
         }.also { bottom.addView(it, LayoutParams(0, LayoutParams.MATCH_PARENT, weight)) }
-        key("あ/abc", 1f, onBack)
-        key("␣", 2f, onSpace)
-        key("⌫", 1f, onDelete)
+        key("あ/abc", 1f, onClick = onBack)
+        key("空白", 2f, dev.flickime.LineIcons.I.SPACE, onSpace)
+        key("削除", 1f, dev.flickime.LineIcons.I.BACKSPACE, onDelete)
         addView(bottom, LayoutParams(LayoutParams.MATCH_PARENT, (44 * dp).toInt()))
     }
 
@@ -139,7 +141,10 @@ class EmojiPanel(
         tabs.removeAllViews()
         sections.forEachIndexed { i, (name, _) ->
             tabs.addView(TextView(context).apply {
-                text = name.substringBefore(' ')
+                // a line icon for the section (the emoji in emoji_panel.tsv only if there is none)
+                val icon = dev.flickime.LineIcons.forEmojiSection(name.substringAfter(' '))
+                if (icon != null) { foreground = dev.flickime.IconDrawable(icon, theme.text, 22 * dp); minWidth = (46 * dp).toInt() }
+                else text = name.substringBefore(' ')
                 contentDescription = name.substringAfter(' ')
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f); gravity = Gravity.CENTER
                 setPadding((12 * dp).toInt(), 0, (12 * dp).toInt(), 0)

@@ -209,7 +209,7 @@ class SettingsActivity : Activity() {
         })
 
         col.addView(text("定型文", 20f))
-        col.addView(text("キーボードの候補バーの📝を押すと、ここで登録したテキストがそのまま入力されます。", 13f))
+        col.addView(text("キーボードの候補バーの定型文ボタン（紙のアイコン）を押すと、ここで登録したテキストがそのまま入力されます。", 13f))
         val snippetIn = EditText(this).apply { hint = "登録するテキスト（改行も可）"; setText(SnippetStore.load(this@SettingsActivity).firstOrNull().orEmpty()) }
         col.addView(snippetIn)
         col.addView(button("定型文を保存") {
@@ -219,13 +219,13 @@ class SettingsActivity : Activity() {
         })
 
         col.addView(text("クリップボード", 20f))
-        col.addView(text("コピーしたテキストは、候補バー左の📋から呼び出せます（最大30件＋固定したもの、端末内に暗号化して保存）。パスワード管理アプリなどが「機密」としてコピーしたものは保存しません。", 13f))
+        col.addView(text("コピーしたテキストは、候補バー左のコピー履歴ボタン（クリップボードのアイコン）から呼び出せます（最大30件＋固定したもの、端末内に暗号化して保存）。パスワード管理アプリなどが「機密」としてコピーしたものは保存しません。", 13f))
         col.addView(button("クリップボード履歴を削除") {
             confirm("クリップボード履歴をすべて削除しますか？") { ClipStore.clear(this); toast("削除しました") }
         })
 
         col.addView(text("候補バー", 20f))
-        col.addView(text("候補を何段で並べるか（縦画面のとき。横画面とフローティングは1段）。2段以上では、入らない候補は ▾ の一覧に出ます。", 13f))
+        col.addView(text("候補を何段で並べるか（縦画面のとき。横画面とフローティングは1段）。2段以上では、入らない候補は右端の下向き矢印の一覧に出ます。", 13f))
         col.addView(android.widget.RadioGroup(this).apply {
             orientation = android.widget.RadioGroup.HORIZONTAL
             for (n in 1..3) addView(android.widget.RadioButton(this@SettingsActivity).apply {
@@ -236,7 +236,7 @@ class SettingsActivity : Activity() {
             setOnCheckedChangeListener { _, id -> Prefs.setBarRows(this@SettingsActivity, id - 9100) }
         })
         col.addView(Switch(this).apply {
-            text = "候補バーの右端に ▾（候補一覧）ボタンを出す"
+            text = "候補バーの右端に候補一覧ボタン（下向き矢印）を出す"
             isChecked = Prefs.expandButton(this@SettingsActivity)
             setOnCheckedChangeListener { _, v -> Prefs.setExpandButton(this@SettingsActivity, v) }
         })

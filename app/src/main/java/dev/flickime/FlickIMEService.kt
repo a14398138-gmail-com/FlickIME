@@ -131,7 +131,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         }
         badReports.start(reading.toString(), compositionContext, candidates.take(8).map { it.surface }, candidatesEngine, compositionStart())
         updateBarButtons()
-        notice("正しい形で入力して、最後に✓を押してください")
+        notice("正しい形で入力して、最後にチェックのキーを押してください")
     }
 
     private lateinit var snippetPanel: ScrollView
@@ -178,7 +178,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         if (on) fitToKeyboard(emojiPanel)
         if (on) {
             expand(false); if (clipOpen) showClips(false)
-            if (snippetOpen) { snippetOpen = false; snippetPanel.visibility = View.GONE; snippetButton.text = "📝" }
+            if (snippetOpen) { snippetOpen = false; snippetPanel.visibility = View.GONE; snippetButton.lineIcon(LineIcons.I.NOTE) }
             emojiPanel.show()
         }
         emojiPanel.visibility = if (on) View.VISIBLE else View.GONE
@@ -198,7 +198,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         val recent = clipHistory.recent()
         val showChip = idle && recent != null
         clipChip.visibility = if (showChip) View.VISIBLE else View.GONE
-        if (showChip) clipChip.text = "📋 " + recent!!.text.replace('\n', ' ').take(30)
+        if (showChip) clipChip.text = recent!!.text.replace('\n', ' ').take(30)
     }
 
     private fun pasteClip(stored: String) {
@@ -220,7 +220,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         }
         snippetPanel.visibility = if (on) View.VISIBLE else View.GONE
         keyboard.visibility = if (on || expanded || clipOpen) View.INVISIBLE else View.VISIBLE
-        snippetButton.text = if (on) "⌨" else "📝"
+        snippetButton.lineIcon(if (on) LineIcons.I.KEYBOARD else LineIcons.I.NOTE)
     }
 
     private fun renderSnippets(items: List<String>) {
@@ -252,12 +252,12 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
 
     private fun showClips(on: Boolean) {
         clipOpen = on
-        if (on && ::snippetPanel.isInitialized && snippetOpen) { snippetOpen = false; snippetPanel.visibility = View.GONE; snippetButton.text = "📝" }
+        if (on && ::snippetPanel.isInitialized && snippetOpen) { snippetOpen = false; snippetPanel.visibility = View.GONE; snippetButton.lineIcon(LineIcons.I.NOTE) }
         if (on) fitToKeyboard(clipPanel)
         if (on) { expand(false); if (::emojiPanel.isInitialized && emojiOpen) { emojiOpen = false; emojiPanel.visibility = View.GONE } }
         clipPanel.visibility = if (on) View.VISIBLE else View.GONE
         keyboard.visibility = if (on || expanded) View.INVISIBLE else View.VISIBLE
-        clipButton.text = if (on) "⌨" else "📋"
+        clipButton.lineIcon(if (on) LineIcons.I.KEYBOARD else LineIcons.I.CLIPBOARD)
         if (on) renderClips()
     }
 
@@ -285,15 +285,15 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
                 setPadding(pad, pad, pad, pad)
                 setOnClickListener { pasteClip(item.text) }
             }
-            fun icon(label: String, onClick: () -> Unit) = TextView(this).apply {
-                text = label; gravity = Gravity.CENTER; setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f); setTextColor(fgColor())
+            fun icon(i: LineIcons.I, desc: String, onClick: () -> Unit) = TextView(this).apply {
+                lineIcon(i, 20f); contentDescription = desc
                 setOnClickListener { onClick() }
             }
             row.addView(tv, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-            row.addView(icon(if (item.pinned) "📌" else "📍") {
+            row.addView(icon(if (item.pinned) LineIcons.I.PINNED else LineIcons.I.PIN, if (item.pinned) "固定を外す" else "固定") {
                 clipHistory.togglePin(item.text); renderClips()
             }, LinearLayout.LayoutParams((44 * dp).toInt(), (44 * dp).toInt()))
-            row.addView(icon("✕") {
+            row.addView(icon(LineIcons.I.CLOSE, "削除") {
                 clipHistory.remove(item.text); renderClips(); updateBarButtons()
             }, LinearLayout.LayoutParams((44 * dp).toInt(), (44 * dp).toInt()))
             clipList.addView(row, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
@@ -427,15 +427,13 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         }
         handle.addView(grip, FrameLayout.LayoutParams((48 * dp).toInt(), (5 * dp).toInt(), Gravity.CENTER))
         handle.addView(TextView(this).apply {
-            text = "▣"; gravity = Gravity.CENTER; setTextColor(theme.text)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+            lineIcon(LineIcons.I.DOCK, 18f)
             contentDescription = "固定に戻す"
             setOnClickListener { setFloating(false) }
         }, FrameLayout.LayoutParams((44 * dp).toInt(), FrameLayout.LayoutParams.MATCH_PARENT, Gravity.END).apply { marginEnd = (34 * dp).toInt() })
         // corner grips: drag to resize (the opposite bottom corner stays put)
         fun grip(left: Boolean) = TextView(this).apply {
-            text = if (left) "⌜" else "⌝"; gravity = Gravity.CENTER; setTextColor(theme.text)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 22f); includeFontPadding = false
+            lineIcon(if (left) LineIcons.I.GRIP_L else LineIcons.I.GRIP_R, 18f)
             contentDescription = "サイズ変更"
         }
         val gripL = grip(true); val gripR = grip(false)
@@ -564,21 +562,19 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
             onSwipeDown = { if (expanded) { expand(false); true } else false }
         }
         clipButton = TextView(this).apply {
-            text = "📋"; gravity = Gravity.CENTER
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
+            lineIcon(LineIcons.I.CLIPBOARD)
+            contentDescription = "コピー履歴"
             setOnClickListener { showClips(!clipOpen) }
         }
         bar.addView(clipButton, LinearLayout.LayoutParams((48 * dp).toInt(), LinearLayout.LayoutParams.MATCH_PARENT))
         floatButton = TextView(this).apply {
-            text = if (floating) "▣" else "⧉"; gravity = Gravity.CENTER
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f); setTextColor(fgColor())
+            lineIcon(if (floating) LineIcons.I.DOCK else LineIcons.I.FLOAT)
             contentDescription = if (floating) "固定に戻す" else "フローティング"
             setOnClickListener { setFloating(!floating) }
         }
         bar.addView(floatButton, LinearLayout.LayoutParams((44 * dp).toInt(), LinearLayout.LayoutParams.MATCH_PARENT))
         snippetButton = TextView(this).apply {
-            text = "📝"; gravity = Gravity.CENTER
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
+            lineIcon(LineIcons.I.NOTE)
             contentDescription = "定型文"
             // one registered text, typed straight away (set it in the settings screen)
             setOnClickListener {
@@ -593,6 +589,8 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
             ellipsize = android.text.TextUtils.TruncateAt.END
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f); setTextColor(fgColor())
             setPadding((10 * dp).toInt(), 0, (10 * dp).toInt(), 0)
+            val ic = IconDrawable(LineIcons.I.CLIPBOARD, fgColor(), 16 * dp).apply { setBounds(0, 0, (16 * dp).toInt(), (16 * dp).toInt()) }
+            setCompoundDrawablesRelative(ic, null, null, null); compoundDrawablePadding = (6 * dp).toInt()
             if (theme.glass) background = theme.pillDrawable(14f) else setBackgroundColor(theme.selectedBg)
             visibility = View.GONE
             setOnClickListener { clipHistory.clips.firstOrNull()?.let { pasteClip(it.text) } }
@@ -614,7 +612,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
             if (theme.glass) background = theme.pillDrawable(12f) else setBackgroundColor(theme.selectedBg)
         }
         val noticeClose = TextView(this).apply {
-            text = "×"; gravity = Gravity.CENTER; setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f); setTextColor(fgColor())
+            lineIcon(LineIcons.I.CLOSE, 18f); contentDescription = "閉じる"
             setOnClickListener { notice(null) }
         }
         noticeRow = LinearLayout(this).apply {
@@ -627,9 +625,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         }
         bar.addView(noticeRow, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f))
         expandButton = TextView(this).apply {
-            text = "▾"; gravity = Gravity.CENTER
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
-            setTextColor(fgColor())
+            lineIcon(LineIcons.I.EXPAND); contentDescription = "候補一覧"
             visibility = View.INVISIBLE
             setOnClickListener { expand(!expanded) }
         }
@@ -688,6 +684,12 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
 
     private fun fgColor() = theme.text
 
+    /** Shows line icon [i] in this button instead of text (the UI uses no emoji for its icons). */
+    private fun TextView.lineIcon(i: LineIcons.I, sizeDp: Float = 22f) {
+        text = ""
+        foreground = IconDrawable(i, fgColor(), sizeDp * dp)
+    }
+
     /** Solid colour under the glass so nothing behind the keyboard window can ever show through. */
     private fun opaque(d: android.graphics.drawable.Drawable) = android.graphics.drawable.LayerDrawable(arrayOf(
         android.graphics.drawable.ColorDrawable(if (theme.darkGlass) Color.rgb(14, 16, 28) else Color.rgb(222, 228, 242)), d,
@@ -699,7 +701,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         expanded = want
         panel.visibility = if (expanded) View.VISIBLE else View.GONE
         keyboard.visibility = if (expanded) View.INVISIBLE else View.VISIBLE
-        expandButton.text = if (expanded) "▴" else "▾"
+        expandButton.lineIcon(if (expanded) LineIcons.I.COLLAPSE else LineIcons.I.EXPAND)
         if (expanded) { fitToKeyboard(panel); renderPanel(); panel.scrollTo(0, 0) } else flow.removeAllViews()
     }
 

@@ -196,10 +196,12 @@ class KeyboardView(context: Context, private val listener: Listener, private val
                 label.length <= 2 -> 24f
                 else -> 15f
             } * dp * labelScale
-            canvas.drawText(label, r.centerX(), r.centerY() + labelPaint.textSize / 3, labelPaint)
-            if (k.action == Action.Shift && shift == 2) {
-                val y = r.centerY() + labelPaint.textSize * 0.62f
-                canvas.drawRect(r.centerX() - 7 * dp, y, r.centerX() + 7 * dp, y + 2 * dp, labelPaint)
+            // function keys (⌫ ⏎ 😊 🌐 ⚙ …) are drawn as line icons, not as emoji / glyphs
+            val icon = if (showFlick) null else LineIcons.forKeyLabel(label)
+            if (icon != null) {
+                LineIcons.draw(canvas, icon, r.centerX(), r.centerY(), (if (layout.glide) 21f else 23f) * dp * labelScale, labelPaint)
+            } else {
+                canvas.drawText(label, r.centerX(), r.centerY() + labelPaint.textSize / 3, labelPaint)
             }
         }
         pressed?.let { k ->
