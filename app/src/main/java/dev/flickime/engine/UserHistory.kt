@@ -17,6 +17,9 @@ class UserHistory {
     private val blocked = HashSet<String>()
     /** reading -> surfaces with a positive weight, sorted by reading for prefix lookups */
     private val byReading = java.util.TreeMap<String, MutableSet<String>>()
+    /** Two-level lookup caches so score() / pair() avoid allocating "$r\t$s" keys on hot paths. */
+    private val scoreByReading = HashMap<String, HashMap<String, Int>>()
+    private val pairByFirst = HashMap<String, HashMap<String, Int>>()
 
     @Volatile var version = 0
         private set
@@ -36,19 +39,46 @@ class UserHistory {
         version++
     }
 
+    private fun syncScore(reading: String, surface: String) {
+        val k = key(reading, surface)
+        val p = pos[k]
+        val n = neg[k]
+        if (p == null && n == null) {
+            scoreByReading[reading]?.let {
+                it.remove(surface)
+                if (it.isEmpty()) scoreByReading.remove(reading)
+            }
+        } else {
+            val sc = minOf(p ?: 0, 12) * 450 - minOf(n ?: 0, 4) * 600
+            scoreByReading.getOrPut(reading) { HashMap() }[surface] = sc
+        }
+    }
+
+    private fun syncPair(w1: String, w2: String) {
+        val v = pairs["$w1\t$w2"]
+        if (v == null || v <= 0) {
+            pairByFirst[w1]?.let {
+                it.remove(w2)
+                if (it.isEmpty()) pairByFirst.remove(w1)
+            }
+        } else {
+            pairByFirst.getOrPut(w1) { HashMap() }[w2] = v
+        }
+    }
+
     @Synchronized fun has(reading: String) = reading in readings
     @Synchronized fun isEmpty() = pos.isEmpty() && neg.isEmpty()
     @Synchronized fun hasPairs() = pairs.isNotEmpty()
     @Synchronized fun count(reading: String, surface: String) = pos[key(reading, surface)] ?: 0
 
-    /** Cost bonus in Mozc cost units: positive = preferred, negative = passed over. */
-    @Synchronized fun score(reading: String, surface: String): Int {
-        if (reading !in readings) return 0
-        val k = key(reading, surface)
-        return minOf(pos[k] ?: 0, 12) * 450 - minOf(neg[k] ?: 0, 4) * 600
-    }
+    /** Thread-safe snapshot of learned scores for [reading], or null when nothing is learned for it. */
+    @Synchronized fun scoresFor(reading: String): Map<String, Int>? =
+        scoreByReading[reading]?.let { if (it.isEmpty()) null else HashMap(it) }
 
-    @Synchronized fun pair(w1: String, w2: String) = pairs["$w1\t$w2"] ?: 0
+    /** Cost bonus in Mozc cost units: positive = preferred, negative = passed over. */
+    @Synchronized fun score(reading: String, surface: String): Int = scoreByReading[reading]?.get(surface) ?: 0
+
+    @Synchronized fun pair(w1: String, w2: String): Int = pairByFirst[w1]?.get(w2) ?: 0
 
     @Synchronized fun isBlocked(reading: String, surface: String) = blocked.isNotEmpty() && key(reading, surface) in blocked
 
@@ -83,6 +113,7 @@ class UserHistory {
         set(pos, k, (pos[k] ?: 0) + weight, undo)
         // choosing it on purpose cancels an earlier "passed over"
         if (weight >= 2 && neg.containsKey(k)) set(neg, k, 0, undo)
+        syncScore(reading, surface)
     }
 
     @Synchronized fun penalize(reading: String, surface: String, undo: Undo? = null) {
@@ -90,12 +121,14 @@ class UserHistory {
         val k = key(reading, surface)
         readings.add(reading)
         set(neg, k, (neg[k] ?: 0) + 1, undo)
+        syncScore(reading, surface)
     }
 
     @Synchronized fun learnPair(w1: String, w2: String, undo: Undo? = null) {
         if (!ok(w1, w2)) return
         val k = "$w1\t$w2"
         set(pairs, k, (pairs[k] ?: 0) + 1, undo)
+        syncPair(w1, w2)
     }
 
     /**
@@ -106,19 +139,37 @@ class UserHistory {
         for (s in undo.steps.asReversed()) {
             val v = (s.m[s.k] ?: 0) - (s.after - s.before)
             if (v <= 0) s.m.remove(s.k) else s.m[s.k] = v
+            val tab = s.k.indexOf('\t')
+            if (tab > 0) {
+                val a = s.k.substring(0, tab)
+                val b = s.k.substring(tab + 1)
+                if (s.m === pairs) syncPair(a, b) else syncScore(a, b)
+            }
         }
         undo.steps.clear()
         version++
     }
 
-    @Synchronized fun clear() { pos.clear(); neg.clear(); pairs.clear(); readings.clear(); byReading.clear(); blocked.clear(); version++ }
+    @Synchronized fun clear() {
+        pos.clear(); neg.clear(); pairs.clear(); readings.clear(); byReading.clear(); blocked.clear()
+        scoreByReading.clear(); pairByFirst.clear()
+        version++
+    }
 
     /** Drops everything learned for this word (long-press → delete on a candidate). */
     @Synchronized fun forget(reading: String, surface: String): Boolean {
         val k = key(reading, surface)
         val had = pos.remove(k) != null
         byReading[reading]?.let { it.remove(surface); if (it.isEmpty()) byReading.remove(reading) }
+        syncScore(reading, surface)
         pairs.keys.removeAll { it.startsWith("$surface\t") || it.endsWith("\t$surface") }
+        pairByFirst.remove(surface)
+        val pit = pairByFirst.values.iterator()
+        while (pit.hasNext()) {
+            val inner = pit.next()
+            inner.remove(surface)
+            if (inner.isEmpty()) pit.remove()
+        }
         version++
         return had
     }
@@ -180,6 +231,16 @@ class UserHistory {
                 }
             }
         }
+        fun rebuildKeyed(k: String, isPair: Boolean) {
+            val tab = k.indexOf('\t')
+            if (tab <= 0) return
+            val a = k.substring(0, tab)
+            val b = k.substring(tab + 1)
+            if (isPair) syncPair(a, b) else syncScore(a, b)
+        }
+        for (k in pos.keys) rebuildKeyed(k, false)
+        for (k in neg.keys) rebuildKeyed(k, false)
+        for (k in pairs.keys) rebuildKeyed(k, true)
         version++
     }
 }

@@ -349,4 +349,24 @@ class ConverterTest {
         assertEquals("1万", aMan.joinToString("") { it.second })
         assertEquals(null, conv.align("きょう", "全然違う"))
     }
+
+    @Test
+    fun slipFixRepairsUserDictWordAndKeepsFirstSentence() {
+        conv.history.clear()
+        conv.userDict.clear()
+        try {
+            // Custom out-of-dictionary word with a voiced kana; typing without ゛ should repair to slot #2
+            conv.userDict.add("ざぶとんぷろ", "座布団プロ")
+            val fix = conv.slipFix("きょうはさぶとんぷろをつかう")
+            assertEquals("今日は座布団プロを使う", fix?.surface)
+            val cands = conv.candidates("きょうはさぶとんぷろをつかう")
+            assertTrue(cands.size >= 2)
+            assertEquals(Candidate.Source.FIRST_SENTENCE, cands[0].source)
+            assertEquals("今日は座布団プロを使う", cands[1].surface)
+            assertEquals(Candidate.Source.REPAIR, cands[1].source)
+        } finally {
+            conv.userDict.clear()
+            conv.history.clear()
+        }
+    }
 }

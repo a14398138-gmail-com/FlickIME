@@ -356,6 +356,7 @@ class Dictionary(dictBuf: ByteBuffer, connBuf: ByteBuffer) {
     fun lid(i: Int) = d.getShort(entriesBase + 12 * i + 6).toInt()
     fun rid(i: Int) = d.getShort(entriesBase + 12 * i + 8).toInt()
     fun cost(i: Int) = d.getShort(entriesBase + 12 * i + 10).toInt()
+    fun surfaceLen(i: Int) = d.getShort(entriesBase + 12 * i + 4).toInt() and 0xFFFF
     fun surface(i: Int): String {
         val p = entriesBase + 12 * i
         val so = d.getInt(p)

@@ -6,13 +6,39 @@
 - FlickIME は作者 1 人（POCO F7）だけが使う、Android 用の日本語フリック IME。
 - 依頼ごとに次の流れで進めている:
   1. 変更する
-  2. `app/build.gradle.kts` の versionCode / versionName を 1 つ上げる（いまは 1.24）
+  2. `app/build.gradle.kts` の versionCode / versionName を 1 つ上げる（いまは 1.25）
   3. `./gradlew -q testDebugUnitTest assembleDebug` でテストとビルドを通す
   4. コミットして main に push する
   5. APK を作者に渡す
 - 会話は日本語でする。結論から書き、平易な言葉で説明する。
 - コミットメッセージは英語で書き、末尾に作業したモデルの Co-Authored-By 行を付ける。
 - `eval/`、`out/`、作者のログ（*.jsonl / *.txt）、ツイートで学習したモデルは、作者の私的なデータ。コミットにも返答にも書き写さない。
+
+## 1.25 = 打ち忘れ厳密探索 (`nBestOneFix`) + バイト完全一致の約 2.8 倍高速化（12/07）
+- **打ち忘れ補正の強化（`Converter.kt` / `ConverterTest.kt`）:**
+  - `forgotMarkFix()` の `nBest(24)` 後段フィルタを、状態数 `{0, 1}` の 2 状態前向き DP ＋ 後ろ向き A* (`nBestOneFix`) へ置き換え、0 回修正・2 回以上修正の経路に押し出されていた 1 回修正経路を漏れなく列挙するようにした。
+  - 打ち忘れ対象 (`fixedReading`) にも `learnedCost` と `userDict` 参照を適用し、`forgotPenalty = 300` と設定した（先頭候補 `FIRST_SENTENCE` は 1 位に固定し、補正候補は 2 位 `REPAIR` に維持）。
+- **バイト完全一致の高速化・省メモリ化（`Converter.kt` / `UserHistory.kt` / `Dictionary.kt`）:**
+  - OpenCode（`deepseek-v4.1-flash`）の JFR プロファイルから特定したホットスポットを統合（出力は `golden.sh` で 1 バイトの差異もない完全一致を確認済み）:
+    - `candidates()` で `tailCompletions()` を 1 回だけ計算して `predictions()` に渡し、v1.24 で発生していた二重計算を解消。`dictPredCache` 上限も 64 → 512 に拡張。
+    - `UserHistory` に二段マップ (`scoreByReading` / `pairByFirst` + `scoresFor()`) を持たせ、ホットパスでの `"$r\t$s"` キー文字列生成を排除。`build()` でも学習済み語の長さが一致しない辞書項目 (`Dictionary.surfaceLen()`) で `dict.surface()` 生成を省略。
+    - `nBestOneFix()` の作業配列を `Converter` インスタンスの再利用プール化（`synchronized(this)` 内）＋ `fixedReading` 非存在時の早期リターン。
+    - `lmScore` / `lmScoreOf` に `history.hasPairs()` ガードを追加。
+- **計測結果（`v1.24 -> v1.25`、`test` は凍結版で 1 回のみ実施）:**
+  - **`golden.sh`（出力 100% バイト一致、NOZENZ 3 回中央値）:**
+    - set1 (`log=eval ajimee casual`, 34,133 calls): `64,180ms -> 22,819ms`（**2.81 倍高速化**）
+    - set2 (`12/06`, 37,051 calls): `65,998ms -> 23,679ms`（**2.79 倍高速化**）
+  - **`SLIPEVAL`:**
+    - 12/04 `dev`: `top2 44.2% -> 47.2%` / `bar 43.0% -> 46.0%` / `noise 0.9% -> 1.5%` / `ms 1.5 -> 1.6`
+    - 12/04 `test`: `top2 42.3% -> 49.6%` / `bar 41.9% -> 49.3%` / `noise 1.6% -> 2.1%` / `ms 2.5 -> 1.5`
+    - 12/06 `dev`: `top2 43.5% -> 50.0%` / `bar 42.4% -> 49.1%` / `noise 1.6% -> 2.1%` / `ms 1.4 -> 1.4`
+    - 12/06 `test`: `top2 39.5% -> 46.0%` / `bar 39.2% -> 45.5%` / `noise 1.4% -> 2.1%` / `ms 2.5 -> 1.3`
+  - **`CONVEVAL` (`zenz=on`):**
+    - 12/04 `dev`: `one 95.4%` / `top1 86.4%` / `miss 1.3%`（維持）
+    - 12/04 `test`: `one 94.7%` / `top1 85.8%` / `miss 1.2%` / `ms/item 128 -> 113`
+    - 12/06 `dev`: `one 94.7%` / `top1 85.8%` / `miss 1.1%`（維持）
+    - 12/06 `test`: `one 95.1% -> 95.0%` / `top1 86.2%` / `miss 1.0%` / `ms/item 128 -> 113`
+    - `ajimee` (`88.5% / 85.9%`, `ms/item 348 -> 327`)・`casual` (`100.0% / 93.5%`)・`PREDEVAL`・`KANAFIRST` すべて維持（`PREDEVAL test` 時間も 11.4s→8.4s / 14.2s→9.5s に短縮）。
 
 ## 1.24 = 末尾補完の予測合流 + 低確信変換のかな優先（12/06）
 - **並列探索の監査と採用結果:**

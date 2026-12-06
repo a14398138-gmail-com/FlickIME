@@ -211,9 +211,9 @@ class Converter(
             }
             // One kana of the word with the ゛ / ゜ / 小 the user forgot (one per word; each costs extra).
             // Outer j / inner len visits every (i, end) in the exact same (j, f, e) order as outer len / inner j,
-            // while pruning empty prefix ranges immediately.
+            // while pruning empty prefix ranges immediately (still checking userDict when non-empty).
             if (marked != null) {
-                val jLimit = minOf(i + maxLen, i + dictMax + 1)
+                val jLimit = if (userEmpty) minOf(i + maxLen, i + dictMax + 1) else i + maxLen
                 for (j in i until jLimit) {
                     val forms = Kana.markedForms(reading[j]) ?: continue
                     val k = j - i
@@ -222,27 +222,60 @@ class Converter(
                         val f = forms[fi]
                         var mr = when (k) {
                             0 -> dict.prefixStart(f)
-                            1 -> dict.prefixStep(prefixRanges[1], 1, f, ch0)
-                            else -> dict.prefixStep(prefixRanges[k], k, f)
+                            1 -> if (dictMax >= 1) dict.prefixStep(prefixRanges[1], 1, f, ch0) else 0L
+                            else -> if (dictMax >= k) dict.prefixStep(prefixRanges[k], k, f) else 0L
                         }
-                        if (Dictionary.isEmptyRange(mr)) continue
+                        if (userEmpty && Dictionary.isEmptyRange(mr)) continue
                         marked.setCharAt(j, f)
                         var len = k + 1
                         val firstCh = if (k == 0) f else ch0
-                        while (true) {
-                            val rIdx = dict.exactAt(mr, len)
-                            if (rIdx >= 0) {
+                        while (len <= maxLen) {
+                            val rIdx = if (!Dictionary.isEmptyRange(mr)) dict.exactAt(mr, len) else -1
+                            if (rIdx >= 0 || !userEmpty) {
                                 val fr = marked.substring(i, i + len)
-                                val s0 = dict.entryStart(rIdx)
-                                val s1 = dict.entryEnd(rIdx)
-                                for (e in s0 until s1) {
-                                    place(Node(i, i + len, e, null, dict.lid(e), dict.rid(e), dict.cost(e) + forgotPenalty, fr))
+                                if (!userEmpty) {
+                                    for (w in userDict.lookup(fr)) {
+                                        place(Node(i, i + len, -1, w.surface, w.posId, w.posId, boosted(w) + forgotPenalty, fr))
+                                    }
+                                }
+                                if (rIdx >= 0) {
+                                    val s0 = dict.entryStart(rIdx)
+                                    val s1 = dict.entryEnd(rIdx)
+                                    val scores = if (!historyEmpty) history.scoresFor(fr) else null
+                                    var onlySurf: String? = null
+                                    var onlySc = 0
+                                    var lenMask = 0
+                                    var minCost = 0
+                                    if (scores != null) {
+                                        if (scores.size == 1) {
+                                            val entry = scores.entries.first()
+                                            onlySurf = entry.key
+                                            onlySc = entry.value
+                                        } else {
+                                            for (sk in scores.keys) lenMask = lenMask or (1 shl minOf(sk.length, 31))
+                                        }
+                                        minCost = Int.MAX_VALUE
+                                        for (e in s0 until s1) { val ec = dict.cost(e); if (ec < minCost) minCost = ec }
+                                    }
+                                    for (e in s0 until s1) {
+                                        val ec = dict.cost(e)
+                                        val c = if (scores == null) ec else {
+                                            val sc = if (onlySurf != null) {
+                                                if (dict.surfaceLen(e) == onlySurf.length && dict.surfaceMatchLen(e, onlySurf, 0) == onlySurf.length) onlySc else 0
+                                            } else if ((lenMask and (1 shl minOf(dict.surfaceLen(e), 31))) == 0) 0
+                                            else scores[dict.surface(e)] ?: 0
+                                            learnedCost(len, ec, minCost, sc)
+                                        }
+                                        place(Node(i, i + len, e, null, dict.lid(e), dict.rid(e), c + forgotPenalty, fr))
+                                    }
                                 }
                             }
                             len++
                             if (len > maxLen) break
-                            mr = dict.prefixStep(mr, len - 1, reading[i + len - 1], firstCh)
-                            if (Dictionary.isEmptyRange(mr)) break
+                            if (!Dictionary.isEmptyRange(mr)) {
+                                mr = dict.prefixStep(mr, len - 1, reading[i + len - 1], firstCh)
+                            }
+                            if (userEmpty && Dictionary.isEmptyRange(mr)) break
                         }
                         marked.setCharAt(j, origJ)
                     }
@@ -259,15 +292,31 @@ class Converter(
                 if (rIdx >= 0) {
                     val s0 = dict.entryStart(rIdx)
                     val s1 = dict.entryEnd(rIdx)
-                    val learned = r != null && history.has(r)
+                    val scores = if (!historyEmpty && r != null) history.scoresFor(r) else null
+                    var onlySurf: String? = null
+                    var onlySc = 0
+                    var lenMask = 0
                     var minCost = 0
-                    if (learned) {
+                    if (scores != null) {
+                        if (scores.size == 1) {
+                            val entry = scores.entries.first()
+                            onlySurf = entry.key
+                            onlySc = entry.value
+                        } else {
+                            for (sk in scores.keys) lenMask = lenMask or (1 shl minOf(sk.length, 31))
+                        }
                         minCost = Int.MAX_VALUE
                         for (e in s0 until s1) { val ec = dict.cost(e); if (ec < minCost) minCost = ec }
                     }
                     for (e in s0 until s1) {
                         val ec = dict.cost(e)
-                        val cost = if (learned) learnedCost(len, ec, minCost, boost(r!!, dict.surface(e))) else ec
+                        val cost = if (scores == null) ec else {
+                            val sc = if (onlySurf != null) {
+                                if (dict.surfaceLen(e) == onlySurf.length && dict.surfaceMatchLen(e, onlySurf, 0) == onlySurf.length) onlySc else 0
+                            } else if ((lenMask and (1 shl minOf(dict.surfaceLen(e), 31))) == 0) 0
+                            else scores[dict.surface(e)] ?: 0
+                            learnedCost(len, ec, minCost, sc)
+                        }
                         place(Node(i, i + len, e, null, dict.lid(e), dict.rid(e), cost))
                     }
                 }
@@ -292,13 +341,28 @@ class Converter(
         return out
     }
 
-    // Reusable primitive pool + binary min-heap for nBest() (used under synchronized(this))
+    // Reusable primitive pool + binary min-heap for nBest() / nBestOneFix() (used under synchronized(this))
     private var stNode = arrayOfNulls<Node>(2048)
+    private var stUid = IntArray(2048)
+    private var stNeed = IntArray(2048)
     private var stG = IntArray(2048)
     private var stF = IntArray(2048)
     private var stNext = IntArray(2048)
     private var heapIdx = IntArray(2048)
     private var heapF = IntArray(2048)
+    private val ridBestCost1 = IntArray(dict.connSize)
+    private val ridStamp1 = IntArray(dict.connSize)
+    private val uniqueRids1 = IntArray(dict.connSize)
+    private val bestCost1ByLid = IntArray(dict.connSize)
+    // Reusable scratch buffers for nBestOneFix() (used under synchronized(this))
+    private var ofPosOffset = IntArray(64)
+    private var ofStartCounts = IntArray(64)
+    private var ofStartPos = IntArray(64)
+    private var ofFillCursor = IntArray(64)
+    private var ofH0 = IntArray(2048)
+    private var ofH1 = IntArray(2048)
+    private var ofStartNodes = arrayOfNulls<Node>(2048)
+    private var ofStartUids = IntArray(2048)
 
     // L1-resident direct-mapped exact caches for LM bigram/trigram costs (invalidated only if lm.unkScale changes)
     private val biCacheK = LongArray(64)
@@ -492,7 +556,7 @@ class Converter(
         c += if (first) cachedBosBigram(m, stamp, LanguageModel.EOS, null, reading)
             else cachedTrigram(m, stamp, prev2, prev, LanguageModel.EOS, prevNode, null, reading, m.eosUniIdx)
         var bonus = 0
-        if (!history.isEmpty() && n >= 2) {
+        if (!history.isEmpty() && history.hasPairs() && n >= 2) {
             var prevSurface = surfaceOf(nodes[0])
             for (i in 1 until n) {
                 val s = surfaceOf(nodes[i])
@@ -525,7 +589,7 @@ class Converter(
         c += if (first) cachedBosBigram(m, stamp, LanguageModel.EOS, null, reading)
             else cachedTrigram(m, stamp, prev2, prev, LanguageModel.EOS, null, null, reading, m.eosUniIdx)
         var bonus = 0
-        if (!history.isEmpty() && n >= 2) {
+        if (!history.isEmpty() && history.hasPairs() && n >= 2) {
             var prevSurface = segs[0].second
             for (i in 1 until n) {
                 val s = segs[i].second
@@ -1015,8 +1079,8 @@ class Converter(
             }
             if (forgotMarkFixes) {
                 val maxF = if (canClamp) bestLimit - 1 else Int.MAX_VALUE
-                val cand = forgotMarkFix(reading, maxF)
-                if (cand != null && cand.surface != orig.surface && cand.score < bestLimit) {
+                val cand = forgotMarkFix(reading, orig.surface, maxF)
+                if (cand != null && cand.score < bestLimit) {
                     bestAlt = cand
                 }
             }
@@ -1029,22 +1093,269 @@ class Converter(
     /** Repairs ゛ / ゜ / 小 the user forgot anywhere in the reading (ひきたせたら → 引き出せたら, いかりて → 怒りで). */
     var forgotMarkFixes = true
     /** What each word with a mark put back costs on top of its dictionary cost. */
-    var forgotPenalty = 0
+    var forgotPenalty = 300
 
     /**
-     * The best conversion that puts back one forgotten ゛ / ゜ / 小, or null. One only: with two the lattice finds
-     * far-fetched readings (はくし → ばくし and か → が together: 研究科博士 → 研究が爆死).
+     * Exact 2-state `(node, fixed in {0, 1})` forward DP + backward A* returning up to [k] distinct-surface
+     * paths (excluding [origSurface]) that contain exactly ONE forgotten-mark replacement node.
      */
-    private fun forgotMarkFix(reading: String, maxF: Int = Int.MAX_VALUE): Sentence? {
+    private fun nBestOneFix(
+        lat: Lattice,
+        k: Int,
+        origSurface: String,
+        maxF: Int = Int.MAX_VALUE,
+    ): List<Pair<List<Node>, Int>> {
+        val n = lat.n
+        if (ofPosOffset.size <= n) {
+            val posCap = maxOf(ofPosOffset.size shl 1, n + 1)
+            ofPosOffset = IntArray(posCap)
+            ofStartCounts = IntArray(posCap)
+            ofStartPos = IntArray(posCap)
+            ofFillCursor = IntArray(posCap)
+        }
+        val posOffset = ofPosOffset
+        var totalNodes = 0
+        var hasFixed = false
+        for (pos in 0..n) {
+            posOffset[pos] = totalNodes
+            val list = lat.ends[pos]
+            val sz = list.size
+            if (pos > 0 && !hasFixed) {
+                for (i in 0 until sz) if (list[i].fixedReading != null) { hasFixed = true; break }
+            }
+            totalNodes += sz
+        }
+        if (totalNodes <= 1 || !hasFixed) return emptyList()
+
+        if (ofH0.size < totalNodes) {
+            val nodeCap = maxOf(ofH0.size shl 1, totalNodes)
+            ofH0 = IntArray(nodeCap)
+            ofH1 = IntArray(nodeCap)
+            ofStartNodes = arrayOfNulls(nodeCap)
+            ofStartUids = IntArray(nodeCap)
+        }
+        val inf = Int.MAX_VALUE
+        val h0 = ofH0; h0.fill(inf, 0, totalNodes)
+        val h1 = ofH1; h1.fill(inf, 0, totalNodes)
+        h0[0] = 0
+
+        val startCounts = ofStartCounts; startCounts.fill(0, 0, n)
+        for (pos in 1..n) {
+            val list = lat.ends[pos]
+            for (i in 0 until list.size) startCounts[list[i].start]++
+        }
+        val startPos = ofStartPos
+        startPos[0] = 0
+        for (pos in 0 until n) startPos[pos + 1] = startPos[pos] + startCounts[pos]
+        val startNodes = ofStartNodes
+        val startUids = ofStartUids
+        val fillCursor = ofFillCursor
+        System.arraycopy(startPos, 0, fillCursor, 0, n + 1)
+        for (pos in 1..n) {
+            val list = lat.ends[pos]
+            val off = posOffset[pos]
+            for (i in 0 until list.size) {
+                val nd = list[i]
+                val idx = fillCursor[nd.start]++
+                startNodes[idx] = nd
+                startUids[idx] = off + i
+            }
+        }
+
+        for (pos in 0 until n) {
+            val prevs = lat.ends[pos]
+            if (prevs.isEmpty()) continue
+            var stamp = ++buildStamp
+            if (stamp == Int.MAX_VALUE) {
+                bestStampByLid.fill(0); ridStamp.fill(0); ridStamp1.fill(0); buildStamp = 1; stamp = 1
+            }
+            var uniq0 = 0
+            var uniq1 = 0
+            val off = posOffset[pos]
+            for (pi in 0 until prevs.size) {
+                val p = prevs[pi]
+                val pid = off + pi
+                val rid = p.rid
+                val c0 = h0[pid]
+                if (c0 < inf) {
+                    if (ridStamp[rid] != stamp) {
+                        ridStamp[rid] = stamp; ridBestCost[rid] = c0; uniqueRids[uniq0++] = rid
+                    } else if (c0 < ridBestCost[rid]) {
+                        ridBestCost[rid] = c0
+                    }
+                }
+                val c1 = h1[pid]
+                if (c1 < inf) {
+                    if (ridStamp1[rid] != stamp) {
+                        ridStamp1[rid] = stamp; ridBestCost1[rid] = c1; uniqueRids1[uniq1++] = rid
+                    } else if (c1 < ridBestCost1[rid]) {
+                        ridBestCost1[rid] = c1
+                    }
+                }
+            }
+            if (uniq0 == 0 && uniq1 == 0) continue
+
+            val sFrom = startPos[pos]
+            val sTo = startPos[pos + 1]
+            for (si in sFrom until sTo) {
+                val u = startNodes[si]!!
+                val uid = startUids[si]
+                val lid = u.lid
+                if (bestStampByLid[lid] != stamp) {
+                    var bc0 = inf
+                    for (ui in 0 until uniq0) {
+                        val rid = uniqueRids[ui]
+                        val v = ridBestCost[rid] + dict.connection(rid, lid)
+                        if (v < bc0) bc0 = v
+                    }
+                    var bc1 = inf
+                    for (ui in 0 until uniq1) {
+                        val rid = uniqueRids1[ui]
+                        val v = ridBestCost1[rid] + dict.connection(rid, lid)
+                        if (v < bc1) bc1 = v
+                    }
+                    bestStampByLid[lid] = stamp
+                    bestCostByLid[lid] = bc0
+                    bestCost1ByLid[lid] = bc1
+                }
+                val b0 = bestCostByLid[lid]
+                val b1 = bestCost1ByLid[lid]
+                if (u.fixedReading != null) {
+                    if (b0 < inf) h1[uid] = b0 + u.cost
+                } else {
+                    if (b0 < inf) h0[uid] = b0 + u.cost
+                    if (b1 < inf) h1[uid] = b1 + u.cost
+                }
+            }
+        }
+
+        var stCount = 0
+        var heapSize = 0
+        var sNode = stNode; var sUid = stUid; var sNeed = stNeed
+        var sG = stG; var sF = stF; var sNext = stNext
+        var hIdx = heapIdx; var hF = heapF
+
+        fun push(nd: Node, uid: Int, needFix: Int, g: Int, f: Int, next: Int) {
+            val id = stCount++
+            if (id >= sF.size || id >= sUid.size || id >= sNeed.size) {
+                val nCap = maxOf(sF.size, sUid.size, sNeed.size) shl 1
+                if (sNode.size < nCap) { sNode = sNode.copyOf(nCap); stNode = sNode }
+                if (sUid.size < nCap) { sUid = sUid.copyOf(nCap); stUid = sUid }
+                if (sNeed.size < nCap) { sNeed = sNeed.copyOf(nCap); stNeed = sNeed }
+                if (sG.size < nCap) { sG = sG.copyOf(nCap); stG = sG }
+                if (sF.size < nCap) { sF = sF.copyOf(nCap); stF = sF }
+                if (sNext.size < nCap) { sNext = sNext.copyOf(nCap); stNext = sNext }
+            }
+            sNode[id] = nd; sUid[id] = uid; sNeed[id] = needFix; sG[id] = g; sF[id] = f; sNext[id] = next
+            var pos = heapSize++
+            if (pos >= hF.size) {
+                val nCap = hF.size shl 1
+                hIdx = hIdx.copyOf(nCap); heapIdx = hIdx
+                hF = hF.copyOf(nCap); heapF = hF
+            }
+            while (pos > 0) {
+                val parent = (pos - 1) ushr 1
+                if (f >= hF[parent]) break
+                hF[pos] = hF[parent]; hIdx[pos] = hIdx[parent]; pos = parent
+            }
+            hF[pos] = f; hIdx[pos] = id
+        }
+
+        var best = inf
+        val lastEnds = lat.ends[n]
+        val lastOff = posOffset[n]
+        for (i in 0 until lastEnds.size) {
+            val e = lastEnds[i]
+            val eid = lastOff + i
+            val he = h1[eid]
+            if (he == inf) continue
+            val g = dict.connection(e.rid, 0)
+            val f = he + g
+            if (f < best) best = f
+            if (f <= maxF) push(e, eid, 1, g, f, -1)
+        }
+        if (best > maxF) {
+            if (stCount > 0) sNode.fill(null, 0, stCount)
+            return emptyList()
+        }
+        val marginLimit = if (best == inf) inf else best + NBEST_MARGIN
+        val limit = if (maxF < marginLimit) maxF else marginLimit
+        val out = ArrayList<Pair<List<Node>, Int>>(minOf(k, 24))
+        val seen = HashSet<String>(minOf(k * 2 + 2, 64))
+        seen.add(origSurface)
+        var pops = 0
+        val sb = StringBuilder()
+        while (heapSize > 0 && out.size < k && pops < MAX_POPS) {
+            val curId = hIdx[0]
+            val curF = hF[0]
+            val last = --heapSize
+            if (last > 0) {
+                val xF = hF[last]; val xIdx = hIdx[last]
+                val half = heapSize ushr 1
+                var pos = 0
+                while (pos < half) {
+                    var child = (pos shl 1) + 1
+                    var cF = hF[child]; var cIdx = hIdx[child]
+                    val right = child + 1
+                    if (right < heapSize && hF[right] < cF) {
+                        child = right; cF = hF[right]; cIdx = hIdx[right]
+                    }
+                    if (xF <= cF) break
+                    hF[pos] = cF; hIdx[pos] = cIdx; pos = child
+                }
+                hF[pos] = xF; hIdx[pos] = xIdx
+            }
+            pops++
+            val curNode = sNode[curId]!!
+            if (curNode === lat.bos) {
+                val nodes = ArrayList<Node>()
+                sb.setLength(0)
+                var t = sNext[curId]
+                while (t >= 0) {
+                    val nd = sNode[t]!!
+                    nodes.add(nd)
+                    sb.append(surfaceOf(nd))
+                    t = sNext[t]
+                }
+                if (seen.add(sb.toString())) out.add(nodes to curF)
+                continue
+            }
+            val needFix = sNeed[curId]
+            val curFix = if (curNode.fixedReading != null) 1 else 0
+            val nextNeed = needFix - curFix
+            val g = sG[curId] + curNode.cost
+            val lid = curNode.lid
+            val prevList = lat.ends[curNode.start]
+            val prevOff = posOffset[curNode.start]
+            for (i in 0 until prevList.size) {
+                val p = prevList[i]
+                val pFix = if (p.fixedReading != null) 1 else 0
+                if (nextNeed == 0 && pFix == 1) continue
+                val pid = prevOff + i
+                val pt = if (nextNeed == 0) h0[pid] else h1[pid]
+                if (pt == inf) continue
+                val ng = g + dict.connection(p.rid, lid)
+                val nf = pt + ng
+                if (nf > limit) continue
+                push(p, pid, nextNeed, ng, nf, curId)
+            }
+        }
+        if (totalNodes > 1) startNodes.fill(null, 0, totalNodes - 1)
+        if (stCount > 0) sNode.fill(null, 0, stCount)
+        return out
+    }
+
+    /**
+     * The best conversion (excluding [origSurface]) that puts back one forgotten ゛ / ゜ / 小, or null. One only:
+     * with two the lattice finds far-fetched readings (はくし → ばくし and か → が together: 研究科博士 → 研究が爆死).
+     */
+    private fun forgotMarkFix(reading: String, origSurface: String, maxF: Int = Int.MAX_VALUE): Sentence? {
         val lat = build(reading, forgotMarks = true)
-        val paths = nBest(lat, nbestSearch, maxF)
+        val paths = nBestOneFix(lat, nbestSearch, origSurface, maxF)
         var bestNodes: List<Node>? = null
         var bestScore = Int.MAX_VALUE
         for (i in 0 until paths.size) {
             val (nodes, cost) = paths[i]
-            var fixed = 0
-            for (j in 0 until nodes.size) if (nodes[j].fixedReading != null) { fixed++; if (fixed > 1) break }
-            if (fixed != 1) continue
             val sc = cost + lmScore(nodes, reading)
             if (sc < bestScore) { bestScore = sc; bestNodes = nodes }
         }
@@ -1204,10 +1515,10 @@ class Converter(
             else -> null
         }
         val spelled = LetterSpell.spell(reading)?.joinToString("")
-        val preds = predictions(reading, context)
         val topIsKana = top.surface == reading || top.surface == kata
         // the completed last word is listed among the predictions and also offered on its own (TAIL_FIRST)
         val tails = if (tailPredictions) tailCompletions(reading, context) else emptyList()
+        val preds = predictions(reading, context, 4, tails)
 
         // an alternative that only re-spells one-kana pieces of a sentence already shown (a particle / auxiliary
         // turned into a single kanji or katakana) is n-gram noise: it is skipped so the slots go to real variants
@@ -1469,7 +1780,10 @@ class Converter(
      * the user's own words / phrases and imported words from the first character,
      * frequent dictionary words from the second.
      */
-    fun predictions(reading: String, context: String = "", limit: Int = 4): List<Candidate> {
+    fun predictions(reading: String, context: String = "", limit: Int = 4): List<Candidate> =
+        predictions(reading, context, limit, null)
+
+    private fun predictions(reading: String, context: String, limit: Int, precomputedTails: List<Tail>?): List<Candidate> {
         if (reading.isEmpty()) return emptyList()
         val out = LinkedHashMap<String, Candidate>()
         fun add(r: String, s: String) {
@@ -1498,7 +1812,10 @@ class Converter(
             }
         }
         dictPredictions(reading).forEach { (r, s, _) -> add(r, s) }
-        if (tailPredictions && tailPos == 0 && out.size < limit) tailPredictions(reading, context).forEach { (r, s) -> add(r, s) }
+        if (tailPredictions && tailPos == 0 && out.size < limit) {
+            val ts = precomputedTails ?: tailCompletions(reading, context)
+            ts.forEach { add(it.reading, it.surface) }
+        }
         return out.values.toList()
     }
 
@@ -1619,8 +1936,8 @@ class Converter(
 
     // from one character the whole range of readings is scanned once and kept
     private val firstCharPredictions = HashMap<String, List<Triple<String, String, Int>>>()
-    private val dictPredCache = object : LinkedHashMap<String, List<Triple<String, String, Int>>>(64, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<Triple<String, String, Int>>>?) = size > 64
+    private val dictPredCache = object : LinkedHashMap<String, List<Triple<String, String, Int>>>(128, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<Triple<String, String, Int>>>?) = size > 512
     }
 
     private fun dictPredictions(reading: String): List<Triple<String, String, Int>> {
