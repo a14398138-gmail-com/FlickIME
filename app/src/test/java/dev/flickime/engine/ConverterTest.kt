@@ -324,4 +324,21 @@ class ConverterTest {
             conv.singleSegmentCharBudget = 10
         }
     }
+
+    @Test
+    fun letterSpellLookupAndAlign() {
+        assertEquals("m", LetterSpell.lookup("えむ"))
+        assertEquals("6", LetterSpell.lookup("しっくす"))
+        assertEquals(null, LetterSpell.lookup("あ"))
+
+        assertEquals(listOf(2 to "M", 2 to "I", 4 to "6"), conv.align("えむあいしっくす", "MI6"))
+        assertEquals(listOf(2 to "Ｍ", 2 to "Ｉ", 4 to "６"), conv.align("えむあいしっくす", "ＭＩ６"))
+        val aNum = conv.align("いちまん", "10000")!!
+        assertEquals(4, aNum.sumOf { it.first })
+        assertEquals("10000", aNum.joinToString("") { it.second })
+        val aMan = conv.align("いちまん", "1万")!!
+        assertEquals(4, aMan.sumOf { it.first })
+        assertEquals("1万", aMan.joinToString("") { it.second })
+        assertEquals(null, conv.align("きょう", "全然違う"))
+    }
 }

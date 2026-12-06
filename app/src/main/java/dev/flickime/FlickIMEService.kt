@@ -3,6 +3,7 @@ package dev.flickime
 import android.content.Context
 import android.content.res.Configuration
 import android.graphics.Color
+import android.graphics.Paint
 import android.inputmethodservice.InputMethodService
 import android.os.Build
 import android.os.Handler
@@ -532,22 +533,72 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         theme = Theme.of(this)
         themeKey = Prefs.themeKey(this)
         barViews.clear()
-        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        inputRoot = root
         // the empty strip below the keys (over the navigation bar): sliding along it moves the cursor
-        var stripAnchor = Float.NaN
+        // paints are reused every frame so dispatchDraw below never allocates
+        val stripBarPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+        val stripChevronPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE; strokeWidth = 1.5f * dp
+            strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND
+        }
+        var stripAnchorX = Float.NaN
+        var stripAnchorY = Float.NaN
+        var stripActive = false
+        val root = object : LinearLayout(this) {
+            init { orientation = LinearLayout.VERTICAL }
+            override fun dispatchDraw(canvas: android.graphics.Canvas) {
+                super.dispatchDraw(canvas)
+                if (!floating && paddingBottom > 0) {
+                    val alpha = if (stripActive) 195 else 95
+                    val col = Color.argb(alpha, Color.red(theme.text), Color.green(theme.text), Color.blue(theme.text))
+                    stripBarPaint.color = col
+                    stripChevronPaint.color = col
+                    val cx = width / 2f
+                    // upper-middle of the strip: clears the system gesture pill and is centered on what is left
+                    val cy = height - paddingBottom * 0.58f
+                    val bw = 12f * dp; val bh = 1.25f * dp
+                    canvas.drawRoundRect(cx - bw, cy - bh, cx + bw, cy + bh, bh, bh, stripBarPaint)
+                    // ‹ › : slide left / right
+                    canvas.drawLine(cx - 21.5f * dp, cy - 3.2f * dp, cx - 24.5f * dp, cy, stripChevronPaint)
+                    canvas.drawLine(cx - 24.5f * dp, cy, cx - 21.5f * dp, cy + 3.2f * dp, stripChevronPaint)
+                    canvas.drawLine(cx + 21.5f * dp, cy - 3.2f * dp, cx + 24.5f * dp, cy, stripChevronPaint)
+                    canvas.drawLine(cx + 24.5f * dp, cy, cx + 21.5f * dp, cy + 3.2f * dp, stripChevronPaint)
+                    if (paddingBottom >= 24 * dp) {
+                        // ⌃ ⌄ : slide up / down (only when the strip is tall enough to tell them apart)
+                        canvas.drawLine(cx - 3.0f * dp, cy - 5.0f * dp, cx, cy - 7.2f * dp, stripChevronPaint)
+                        canvas.drawLine(cx, cy - 7.2f * dp, cx + 3.0f * dp, cy - 5.0f * dp, stripChevronPaint)
+                        canvas.drawLine(cx - 3.0f * dp, cy + 5.0f * dp, cx, cy + 7.2f * dp, stripChevronPaint)
+                        canvas.drawLine(cx, cy + 7.2f * dp, cx + 3.0f * dp, cy + 5.0f * dp, stripChevronPaint)
+                    }
+                }
+            }
+        }
+        inputRoot = root
         root.setOnTouchListener { v, e ->
             when (e.actionMasked) {
                 MotionEvent.ACTION_DOWN ->
-                    if (v.paddingBottom > 0 && e.y >= v.height - v.paddingBottom) { stripAnchor = e.x; true } else false
-                MotionEvent.ACTION_MOVE -> if (stripAnchor.isNaN()) false else {
-                    val step = 12 * dp
-                    while (e.x - stripAnchor >= step) { onAction(Action.CursorRight); stripAnchor += step; v.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK) }
-                    while (stripAnchor - e.x >= step) { onAction(Action.CursorLeft); stripAnchor -= step; v.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK) }
+                    if (!floating && v.paddingBottom > 0 && e.y >= v.height - v.paddingBottom) {
+                        stripAnchorX = e.x; stripAnchorY = e.y; stripActive = true; v.invalidate(); true
+                    } else false
+                MotionEvent.ACTION_MOVE -> if (!stripActive) false else {
+                    val stepX = 12 * dp; val stepY = 24 * dp
+                    val dx = e.x - stripAnchorX; val dy = e.y - stripAnchorY
+                    if (kotlin.math.abs(dx) >= stepX && kotlin.math.abs(dx) >= kotlin.math.abs(dy) * 0.7f) {
+                        while (e.x - stripAnchorX >= stepX) { onAction(Action.CursorRight); stripAnchorX += stepX; v.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK) }
+                        while (stripAnchorX - e.x >= stepX) { onAction(Action.CursorLeft); stripAnchorX -= stepX; v.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK) }
+                        stripAnchorY = e.y
+                    } else if (kotlin.math.abs(dy) >= stepY && kotlin.math.abs(dy) > kotlin.math.abs(dx)) {
+                        while (e.y - stripAnchorY >= stepY) { onAction(Action.CursorDown); stripAnchorY += stepY; v.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK) }
+                        while (stripAnchorY - e.y >= stepY) { onAction(Action.CursorUp); stripAnchorY -= stepY; v.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK) }
+                        stripAnchorX = e.x
+                    }
                     true
                 }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> { val was = !stripAnchor.isNaN(); stripAnchor = Float.NaN; was }
-                else -> !stripAnchor.isNaN()
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    val was = stripActive; stripActive = false; stripAnchorX = Float.NaN; stripAnchorY = Float.NaN
+                    if (was) v.invalidate()
+                    was
+                }
+                else -> stripActive
             }
         }
         val bgImage = if (theme.glass && !theme.transparent) BackgroundImage.load(this) else null
@@ -1066,6 +1117,9 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
             // like Gboard: ◀▶ set where the first segment ends (the cursor inside the composition moves by tapping)
             Action.CursorLeft -> moveCursor(-1)
             Action.CursorRight -> moveCursor(+1)
+            // vertical drift in the strip: only outside a composition, so it never disturbs one
+            Action.CursorUp -> if (reading.isEmpty()) sendKey(KeyEvent.KEYCODE_DPAD_UP)
+            Action.CursorDown -> if (reading.isEmpty()) sendKey(KeyEvent.KEYCODE_DPAD_DOWN)
             Action.Left -> if (reading.isEmpty()) sendKey(KeyEvent.KEYCODE_DPAD_LEFT) else moveBoundary(-1)
             Action.Right -> if (reading.isEmpty()) sendKey(KeyEvent.KEYCODE_DPAD_RIGHT) else moveBoundary(+1)
             Action.Mode -> {

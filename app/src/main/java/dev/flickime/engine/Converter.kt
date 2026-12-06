@@ -559,7 +559,7 @@ class Converter(
     var zenzGenPenalty = 0
 
     /** Weight of the n-gram score (per 1000) against zenz's log-likelihood (nats). */
-    var zenzWeight = 0.3f
+    var zenzWeight = 0.20f
     private val zenzCache = object : LinkedHashMap<String, List<Sentence>>(32, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<Sentence>>?) = size > 24
     }
@@ -655,6 +655,23 @@ class Converter(
         return ranked.first().surface != base.first().surface
     }
 
+    /** [ascii] matches [surface] at [j], accepting half- or full-width ASCII, optionally ignoring ASCII case. */
+    private fun matchesAsciiOrFw(surface: String, j: Int, ascii: String, ignoreCase: Boolean): Boolean {
+        val al = ascii.length
+        if (al == 0 || j + al > surface.length) return false
+        for (k in 0 until al) {
+            var a = ascii[k]
+            var b = surface[j + k]
+            if (b in '\uFF01'..'\uFF5E') b = (b.code - 0xFEE0).toChar()
+            if (ignoreCase) {
+                if (a in 'A'..'Z') a = (a.code + 32).toChar()
+                if (b in 'A'..'Z') b = (b.code + 32).toChar()
+            }
+            if (a != b) return false
+        }
+        return true
+    }
+
     /**
      * Splits [surface] into words that each spell a piece of [reading] (dictionary or user words, the kana
      * themselves in hiragana or katakana, English words, symbols, or the same character); null if it cannot.
@@ -698,11 +715,16 @@ class Converter(
             for (len in dictMax + 1..maxLen) dictExact[len] = -1
             for (len in 1..maxLen) subs[len] = null
             fun sub(len: Int): String = subs[len] ?: reading.substring(i, i + len).also { subs[len] = it }
+            val jaAt = if (ch0 in 'ぁ'..'ゖ') JaNumbers.at(reading, i) else emptyList()
 
             for (ji in 0 until jsLen) {
                 val j = jsBuf[ji]
                 fun mark(i2: Int, j2: Int) {
                     if (!seen[i2][j2]) { seen[i2][j2] = true; prevI[i2][j2] = i; prevJ[i2][j2] = j }
+                }
+                for ((l, num) in jaAt) {
+                    if (surface.startsWith(num, j) || matchesAsciiOrFw(surface, j, num, ignoreCase = false))
+                        mark(i + l, j + num.length)
                 }
                 if (j < m && surface[j] == ch0) mark(i + 1, j + 1)
                 for (len in 1..maxLen) {
@@ -734,7 +756,10 @@ class Converter(
                         if (ws.isNotEmpty() && surface.startsWith(ws, j)) mark(i2, j + ws.length)
                     }
                     if (hasEn) english[r]?.let { list ->
-                        for (w in list) if (w.isNotEmpty() && surface.startsWith(w, j)) mark(i2, j + w.length)
+                        for (w in list) if (w.isNotEmpty() && matchesAsciiOrFw(surface, j, w, ignoreCase = true)) mark(i2, j + w.length)
+                    }
+                    if (len <= 5) LetterSpell.lookup(r)?.let { ls ->
+                        if (matchesAsciiOrFw(surface, j, ls, ignoreCase = true)) mark(i2, j + ls.length)
                     }
                     if (hasSym) symbols[r]?.let { list ->
                         for (w in list) if (w.isNotEmpty() && surface.startsWith(w, j)) mark(i2, j + w.length)
@@ -751,6 +776,14 @@ class Converter(
                             }
                             if (fwOk) mark(i2, j + nl)
                         }
+                    }
+                    JaNumbers.man[r]?.let { hi ->
+                        val d = (hi * 10000).toString()
+                        if (matchesAsciiOrFw(surface, j, d, ignoreCase = false)) mark(i2, j + d.length)
+                        val hiStr = hi.toString()
+                        if (matchesAsciiOrFw(surface, j, hiStr, ignoreCase = false) &&
+                            j + hiStr.length < m && surface[j + hiStr.length] == '万'
+                        ) mark(i2, j + hiStr.length + 1)
                     }
                     JaNumbers.words[r]?.let { w ->
                         if (w.isNotEmpty() && surface.startsWith(w, j)) mark(i2, j + w.length)
@@ -1069,15 +1102,28 @@ class Converter(
     }
 
     /**
+     * How much worse zenz must score a previously picked candidate than the leading sentence before
+     * [reorder] stops jumping it to the front (0 = off).
+     */
+    var reorderZenzGap = 3.0f
+
+    /**
      * Within each group of candidates covering the same reading length, things the user picked
      * before come first (any kind: words, English, symbols, katakana) and things they passed over
      * move a few places down; the groups themselves keep their order.
      */
-    private fun reorder(list: List<Candidate>, reading: String): List<Candidate> {
+    private fun reorder(list: List<Candidate>, reading: String, ranked: List<Sentence> = emptyList()): List<Candidate> {
         if (history.isEmpty()) return list
         val groups = LinkedHashMap<Int, MutableList<Int>>()
         list.forEachIndexed { i, c -> groups.getOrPut(c.consumed) { ArrayList() }.add(i) }
         val out = arrayOfNulls<Candidate>(list.size)
+        // zenz confidence: when the leading sentence has a zenz score, a whole-reading history pick
+        // that zenz strongly disfavors in this context keeps its natural rank instead of jumping first
+        val leadZenz = if (reorderZenzGap > 0f && list.isNotEmpty() && list[0].source == S.FIRST_SENTENCE)
+            ranked.firstOrNull { it.surface == list[0].surface }?.takeIf { !it.zenz.isNaN() }?.zenz else null
+        val zenzBySurface = if (leadZenz != null) HashMap<String, Float>(ranked.size * 2).apply {
+            for (s in ranked) if (!s.zenz.isNaN()) putIfAbsent(s.surface, s.zenz)
+        } else null
         for ((len, slots) in groups) {
             val r = reading.substring(0, len)
             if (!history.has(r)) { slots.forEach { out[it] = list[it] }; continue }
@@ -1085,8 +1131,13 @@ class Converter(
             // The sorted members go back into the slots the group held, so groups of different lengths
             // stay interleaved the way candidates() laid them out.
             val sorted = slots.withIndex().sortedBy {
-                val sc = boost(r, list[it.value].surface)
-                if (sc > 0) -1_000_000.0 - sc else it.index + (if (sc < 0) 3.5 * (-sc) / 600.0 else 0.0)
+                val c = list[it.value]
+                val sc = boost(r, c.surface)
+                if (sc > 0) {
+                    val cz = if (len == reading.length) zenzBySurface?.get(c.surface) else null
+                    if (cz != null && leadZenz != null && cz - leadZenz > reorderZenzGap) it.index.toDouble()
+                    else -1_000_000.0 - sc
+                } else it.index + (if (sc < 0) 3.5 * (-sc) / 600.0 else 0.0)
             }.map { list[it.value] }
             slots.forEachIndexed { k, slot -> out[slot] = sorted[k] }
         }
@@ -1241,8 +1292,8 @@ class Converter(
                 var sameChars = 0
                 var k = 0
                 for (r in ranked.drop(1)) {
-                    if (k >= 4) break
                     if (r === lead) continue
+                    if (k >= 4) { deferredAlts.add(sentence(r)); continue }
                     val seg = r.segments
                     if (altSkip && shown.any { trivialVariant(it, seg) }) { deferredAlts.add(sentence(r)); continue }
                     if (brokenAlternative(r)) { deferredAlts.add(sentence(r)); continue }
@@ -1335,6 +1386,7 @@ class Converter(
                 // one other way to split the reading (in reach for a partial commit), then the completed last word
                 add(Slot(S.ALT_SENTENCE, 1))
                 add(Slot(S.TAIL_FIRST, ifTaken = S.ALT_SENTENCE))
+                if (path.size == 2) add(Slot(S.FIRST_WORD, 1))
                 add(Slot(S.ALT_SENTENCE))
             }
             add(Slot(S.OWN_PRED))
@@ -1353,14 +1405,15 @@ class Converter(
             }
             add(Slot(S.ENGLISH))
             add(Slot(S.SYMBOL))
+            if (!multi) add(Slot(S.ALT_SENTENCE))
             add(Slot(S.SINGLE_KANJI))
             if (spelled != null && spelled.length == 1) add(Slot(S.LETTERS))
             add(Slot(S.DICT_PRED))
             if (tailPos == 1) add(Slot(S.TAIL_PRED))
             add(Slot(S.KANA))
             if (tailPos == 2) add(Slot(S.TAIL_PRED))
-            add(Slot(S.PREFIX))
             add(Slot(S.DEFERRED_ALT))
+            add(Slot(S.PREFIX))
         }
 
         // ---- 3. assembly
@@ -1377,7 +1430,7 @@ class Converter(
                     out.putIfAbsent(c.surface to c.consumed, c) == null) c.source = slot.source
             }
         }
-        return reorder(out.values.toList(), reading)
+        return reorder(out.values.toList(), reading, ranked)
     }
 
     /** [conv] with its one-kana words left in kana (a particle turned into a single kanji), or null. */

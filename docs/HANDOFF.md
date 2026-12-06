@@ -6,13 +6,31 @@
 - FlickIME は作者 1 人（POCO F7）だけが使う、Android 用の日本語フリック IME。
 - 依頼ごとに次の流れで進めている:
   1. 変更する
-  2. `app/build.gradle.kts` の versionCode / versionName を 1 つ上げる（いまは 1.22）
+  2. `app/build.gradle.kts` の versionCode / versionName を 1 つ上げる（いまは 1.23）
   3. `./gradlew -q testDebugUnitTest assembleDebug` でテストとビルドを通す
   4. コミットして main に push する
   5. APK を作者に渡す
 - 会話は日本語でする。結論から書き、平易な言葉で説明する。
 - コミットメッセージは英語で書き、末尾に作業したモデルの Co-Authored-By 行を付ける。
 - `eval/`、`out/`、作者のログ（*.jsonl / *.txt）、ツイートで学習したモデルは、作者の私的なデータ。コミットにも返答にも書き写さない。
+
+## 1.23 = 変換精度向上 + 下端スライド領域の上下操作・目印表示（12/06）
+- **変換精度（`Converter.kt` / `LetterSpell.kt`）:**
+  - `zenzWeight` を `0.30f -> 0.20f` に調整し、`zenz` の文脈スコアを 1〜2 文目選択により効くようにした。
+  - `candidates()` の候補配置・救済を改善（4 件超過の `ALT_SENTENCE` を `DEFERRED_ALT` に回して欠落防止、単文節読みでも `ALT_SENTENCE` を追加、2 文節時の `FIRST_WORD(1)` 救済で部分確定の到達性を改善、`DEFERRED_ALT` を `PREFIX` より前へ）。
+  - `align()` に `LetterSpell.lookup`・全角/大文字小文字同一視の ASCII 照合・`JaNumbers.at` / `JaNumbers.man` を追加し、英数字混じり文節のアラインメントと学習切れを改善（AJIMEE の `MI6` 等を救済）。
+  - `reorder()` に `reorderZenzGap = 3.0f` を導入し、文全体の一致履歴があっても現文脈で `zenz` が強く不自然（差 3.0 超）と判定する候補は先頭へ強制浮上させない。
+  - 計測結果（すべて `zenz=on`、ホールドアウト `test` は最終コードで 1 回のみ実施）:
+    - 12/04 `log dev` (`n=830`): `one 95.1% -> 95.4%`、`taps 1.19 -> 1.16`、`vis 93.3% -> 93.8%`、`top1 85.3% -> 86.4%`、`mrr 0.894 -> 0.901`、`miss 1.6% -> 1.3%`、`part vis 33.3% -> 40.7%`、`KANAFIRST 86.3% -> 87.3%`
+    - 12/04 `ajimee` (`n=200`): `one 87.5% -> 88.5%`、`taps 3.51 -> 3.33`、`vis 87.4% -> 88.4%`、`top1 84.8% -> 85.9%`、`mrr 0.878 -> 0.887`、`miss 6.6% -> 6.1%`
+    - 12/04 `casual` (`n=50`): `one 100.0%`、`top1 93.5%`、`miss 0.0%`（維持）
+    - 12/04 `log test` (`n=830`, 参考・1.15 比): `one 94.7%`、`taps 1.15 -> 1.13`、`vis 93.1%`、`top1 85.3% -> 85.8%`、`mrr 0.894 -> 0.898`、`miss 1.6% -> 1.2%`、`part vis 23.1%`、`KANAFIRST 87.9% -> 88.2%`
+    - 12/06 `log dev` (`n=1022`): `one 94.3% -> 94.7%`、`taps 1.17 -> 1.13`、`vis 92.7% -> 93.2%`、`top1 85.2% -> 85.8%`、`mrr 0.892 -> 0.898`、`miss 1.6% -> 1.1%`、`part vis 22.9% -> 28.6%`
+    - 12/06 `log test` (`n=1020`, `8bc151f` 比): `one 95.3% -> 95.3%`、`taps 1.10 -> 1.10`、`vis 93.8% -> 93.8%`、`top1 86.0% -> 86.6%`、`mrr 0.899 -> 0.903`、`miss 1.2% -> 1.0%`、`part vis 22.2% -> 29.6%`、`PREDEVAL ksr 10.7% -> 10.2%`
+- **下端スライド領域（`Layouts.kt` / `FlickIMEService.kt`）:**
+  - `Action.CursorUp` / `Action.CursorDown` を追加し、未変換確定中（`reading.isEmpty()`）に限り `DPAD_UP` / `DPAD_DOWN` を送信。
+  - キーボード下端の余白ストリップを軸ロック付き 2D スライド（横 `12dp`・縦 `24dp` 刻み）にし、フローティング時は無効化。
+  - `dispatchDraw` でストリップ中央やや上（システムジェスチャーバーを避けた位置）に横バーと左右 `‹ ›` シェブロン、余白 `>= 24dp` 時に上下 `⌃ ⌄` シェブロンの目印を描画（待機時 alpha 95 / 操作時 alpha 195、フレーム毎のアロケーションなし）。
 
 ## 1.17 = 高速化（Antigravity の「1.16」パッチ）＋ cloud の 1.16（削除のログ）（12/05、push 済み）
 - 両方とも 1.15 から分かれた別の 1.16 だったので、マージして 1.17 にした。下は高速化パッチの説明（パッチに付いていたもの）と、cloud 側での確かめ直し。

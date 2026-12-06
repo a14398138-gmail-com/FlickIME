@@ -11,6 +11,8 @@ sealed class Action {
     /** Moves the text cursor by one (◀▶ held then slid, the space bar slid, the strip below the keys slid). */
     object CursorLeft : Action()
     object CursorRight : Action()
+    object CursorUp : Action()
+    object CursorDown : Action()
     object Mode : Action()     // あ ⇄ abc (123 → あ)
     object ToNumber : Action()
     object Dakuten : Action()

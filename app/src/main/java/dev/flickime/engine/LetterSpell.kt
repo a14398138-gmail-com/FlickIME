@@ -19,6 +19,9 @@ object LetterSpell {
     }
     private val maxLen = table.keys.maxOf { it.length }
 
+    /** Single letter / digit token for one kana name (e.g. "えむ" -> "m", "しっくす" -> "6"), or null. */
+    fun lookup(reading: String): String? = table[reading]
+
     /** The letters / digits [reading] spells, fewest pieces first; null if it is not all letter names. */
     fun spell(reading: String): List<String>? {
         val n = reading.length
