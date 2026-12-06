@@ -2039,6 +2039,41 @@ class Converter(
         return reorder(out.values.toList(), reading)
     }
 
+    /** Result of splitting [reading] at a forced cursor boundary during live conversion. */
+    data class LiveSplit(val leftSurface: String, val rightSurface: String, val candidates: List<Candidate>)
+
+    /**
+     * Converts [reading] split at [splitAt] into two independently converted halves (`[0..k]` + `[k..n]`)
+     * for live conversion boundary sliding. Returns the full joined sentence first, followed by alternatives
+     * for the left half so tapping one commits `[0..k]` cleanly and leaves `[k..n]`.
+     */
+    fun liveSplit(reading: String, splitAt: Int, limit: Int = 120, context: String = ""): LiveSplit {
+        val n = reading.length
+        val k = splitAt.coerceIn(1, n - 1)
+        val left = reading.substring(0, k)
+        val right = reading.substring(k)
+        val leftCands = candidates(left, context)
+        val leftLead = pickLiveCandidate(leftCands, left.length)
+        val leftSurface = leftLead?.surface ?: left
+        val leftSegs = leftLead?.segments ?: listOf(k to leftSurface)
+        val rightCtx = (context + leftSurface).takeLast(40)
+        val rightCands = candidates(right, rightCtx)
+        val rightLead = pickLiveCandidate(rightCands, right.length)
+        val rightSurface = rightLead?.surface ?: right
+        val rightSegs = rightLead?.segments ?: listOf((n - k) to rightSurface)
+        val out = LinkedHashMap<Pair<String, Int>, Candidate>()
+        fun add(c: Candidate, maxSize: Int = limit) { if (out.size < maxSize) out.putIfAbsent(c.surface to c.consumed, c) }
+        add(Candidate(leftSurface + rightSurface, n, Candidate.Kind.SENTENCE, leftSegs + rightSegs))
+        val leftCap = (limit - 3).coerceAtLeast(1)
+        for (c in leftCands) {
+            if (c.consumed == k && c.kind != Candidate.Kind.PREDICTION && c.fullReading == null) add(c, leftCap)
+        }
+        add(Candidate(left, k, Candidate.Kind.KANA))
+        add(Candidate(Kana.toKatakana(left), k, Candidate.Kind.KANA))
+        add(Candidate(reading, n, Candidate.Kind.KANA))
+        return LiveSplit(leftSurface, rightSurface, out.values.toList())
+    }
+
     companion object {
         const val UNK_ID = 1851 // 名詞,一般
         const val NUMBER_ID = 2044 // 名詞,数,アラビア数字
@@ -2059,5 +2094,9 @@ class Converter(
         private val HASH_PERIOD = LanguageModel.hash("。\u0001。")
         private val HASH_QUESTION = LanguageModel.hash("？\u0001？")
         private val HASH_EXCLAMATION = LanguageModel.hash("！\u0001！")
+
+        /** Picks the leading full-reading conversion candidate suitable for live display (never a prediction). */
+        fun pickLiveCandidate(candidates: List<Candidate>, readingLen: Int): Candidate? =
+            candidates.firstOrNull { it.consumed == readingLen && it.kind != Candidate.Kind.PREDICTION && it.fullReading == null }
     }
 }

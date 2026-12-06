@@ -369,4 +369,47 @@ class ConverterTest {
             conv.history.clear()
         }
     }
+
+    @Test
+    fun pickLiveCandidateSkipsPredictionsAndPartials() {
+        val list = listOf(
+            Candidate("おはようございます", 4, Candidate.Kind.PREDICTION, fullReading = "おはようございます"),
+            Candidate("お早", 2, Candidate.Kind.WORD),
+            Candidate("おはよう", 4, Candidate.Kind.SENTENCE),
+        )
+        assertEquals("おはよう", Converter.pickLiveCandidate(list, 4)?.surface)
+        assertEquals(null, Converter.pickLiveCandidate(list.take(2), 4))
+        assertEquals(null, Converter.pickLiveCandidate(emptyList(), 4))
+    }
+
+    @Test
+    fun liveSplitChangesBoundaryAndMaintainsInvariants() {
+        val r = "きょうはくるまでいく"
+        val s6 = conv.liveSplit(r, 6) // きょうはくる | までいく
+        val s7 = conv.liveSplit(r, 7) // きょうはくるま | でいく
+        assertEquals(s6.leftSurface + s6.rightSurface, s6.candidates[0].surface)
+        assertEquals(r.length, s6.candidates[0].consumed)
+        assertEquals(Candidate.Kind.SENTENCE, s6.candidates[0].kind)
+        assertEquals(r.length, s6.candidates[0].segments!!.sumOf { it.first })
+        assertEquals(s6.candidates[0].surface, s6.candidates[0].segments!!.joinToString("") { it.second })
+
+        assertEquals(s7.leftSurface + s7.rightSurface, s7.candidates[0].surface)
+        assertTrue(s6.leftSurface.endsWith("来る") || s6.leftSurface.endsWith("くる"))
+        assertTrue(s6.rightSurface.startsWith("まで"))
+        assertTrue(s7.leftSurface.endsWith("車"))
+        assertTrue(s6.leftSurface != s7.leftSurface || s6.rightSurface != s7.rightSurface)
+
+        for (k in 1 until r.length) {
+            val sp = conv.liveSplit(r, k)
+            assertTrue(sp.candidates.isNotEmpty())
+            val head = sp.candidates[0]
+            assertEquals(sp.leftSurface + sp.rightSurface, head.surface)
+            assertEquals(r.length, head.consumed)
+            assertEquals(Candidate.Kind.SENTENCE, head.kind)
+            assertEquals(r.length, head.segments!!.sumOf { it.first })
+            assertEquals(head.surface, head.segments!!.joinToString("") { it.second })
+            assertTrue(head.kind != Candidate.Kind.PREDICTION)
+            assertTrue(sp.candidates.any { it.kind == Candidate.Kind.KANA && it.surface == r && it.consumed == r.length })
+        }
+    }
 }

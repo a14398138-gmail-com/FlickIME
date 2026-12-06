@@ -139,6 +139,12 @@ class SettingsActivity : Activity() {
             setOnCheckedChangeListener { _, v -> Prefs.setZenzEnabled(this@SettingsActivity, v) }
         })
         col.addView(text("入力が少し止まったときに、文の候補をzenzで並べ替えます。オフにすると電池とメモリを節約できます（キーボードの再起動後に反映）。", 13f))
+        col.addView(Switch(this).apply {
+            text = "ライブ変換（入力しながら自動変換）"
+            isChecked = Prefs.liveConversion(this@SettingsActivity)
+            setOnCheckedChangeListener { _, v -> Prefs.setLiveConversion(this@SettingsActivity, v) }
+        })
+        col.addView(text("打鍵中はn-gramで即時変換し、手が止まるとzenzで自然な表現に整えます。未確定中にスペースキーを左右にスライドすると、カーソル位置で文節の区切りを切り替えられます。", 13f))
         val custom = Engine.customZenz(this)
         col.addView(text(if (custom.exists()) "使用中: 読み込んだモデル（${custom.length() / 1_000_000} MB）" else "使用中: 標準のモデル（zenz-v3.2-small）", 13f))
         col.addView(button("zenzモデルを読み込む（.gguf）") {

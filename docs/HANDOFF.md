@@ -6,13 +6,24 @@
 - FlickIME は作者 1 人（POCO F7）だけが使う、Android 用の日本語フリック IME。
 - 依頼ごとに次の流れで進めている:
   1. 変更する
-  2. `app/build.gradle.kts` の versionCode / versionName を 1 つ上げる（いまは 1.26）
+  2. `app/build.gradle.kts` の versionCode / versionName を 1 つ上げる（いまは 1.27）
   3. `./gradlew -q testDebugUnitTest assembleDebug` でテストとビルドを通す
   4. コミットして main に push する
   5. APK を作者に渡す
 - 会話は日本語でする。結論から書き、平易な言葉で説明する。
 - コミットメッセージは英語で書き、末尾に作業したモデルの Co-Authored-By 行を付ける。
 - `eval/`、`out/`、作者のログ（*.jsonl / *.txt）、ツイートで学習したモデルは、作者の私的なデータ。コミットにも返答にも書き写さない。
+
+## 1.27 = ライブ変換モード + スペーススライド文節区切り（12/07）
+- **設定トグル（`CommitLog.kt` / `SettingsActivity.kt`）:**
+  - `Prefs.liveConversion`（初期値 `false`）と設定画面の「ライブ変換（入力しながら自動変換）」スイッチを追加。オフ時は従来と完全に同一動作。
+- **n-gram 即時ライブ変換＋停止後 `zenz` 再順位（`FlickIMEService.kt` / `Converter.kt`）:**
+  - 打鍵中は高速な n-gram 変換（数 ms）だけで未確定欄にリアルタイム表示（予測候補ではなく読み全体の最有力変換 `Converter.pickLiveCandidate` を表示）。直前変換に後続文字を継ぎ足して表示するため、打鍵ごとのひらがな点滅も抑止した。
+  - 手が止まって 200ms 経過するとバックグラウンドで `zenzRerank` を実行し、より自然な文があれば候補と表示を差し替える（途中で追加入力・削除・Enter 確定すれば即キャンセルし、画面に表示中の文をそのまま確定する）。
+  - スペースキー押下時は表示中のライブ変換先頭候補を飛ばして 2 番目から巡回し、入力欄内タップによるカーソル移動はひらがなと漢字の文字数ズレによる誤判定をガードした。
+- **スペーススライド等でのカーソル位置文節区切り（`Converter.liveSplit` / `FlickIMEService.kt` / `ConverterTest.kt`）:**
+  - 未確定中にスペースキースライド（または `◀▶`）で境界 `k` を動かすと、`Converter.liveSplit` により `[0..k]` と `[k..n]` に分けてそれぞれ変換し、未確定欄を `[前半の変換]|[後半の変換]` でライブ再変換（前半ハイライト＋境界位置へカーソル移動）。停止後 200ms で左右それぞれの `zenz` も反映。
+  - `ConverterTest` に `pickLiveCandidate` と `liveSplit`（境界変更・全境界不変条件）のテストを追加。
 
 ## 1.26 = カーソル移動の入力欄貫通を防止（12/07）
 - **入力欄内クランプ制御（`CursorMover.kt` / `FlickIMEService.kt` / `CursorMoverTest.kt`）:**
