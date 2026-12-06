@@ -6,13 +6,36 @@
 - FlickIME は作者 1 人（POCO F7）だけが使う、Android 用の日本語フリック IME。
 - 依頼ごとに次の流れで進めている:
   1. 変更する
-  2. `app/build.gradle.kts` の versionCode / versionName を 1 つ上げる（いまは 1.23）
+  2. `app/build.gradle.kts` の versionCode / versionName を 1 つ上げる（いまは 1.24）
   3. `./gradlew -q testDebugUnitTest assembleDebug` でテストとビルドを通す
   4. コミットして main に push する
   5. APK を作者に渡す
 - 会話は日本語でする。結論から書き、平易な言葉で説明する。
 - コミットメッセージは英語で書き、末尾に作業したモデルの Co-Authored-By 行を付ける。
 - `eval/`、`out/`、作者のログ（*.jsonl / *.txt）、ツイートで学習したモデルは、作者の私的なデータ。コミットにも返答にも書き写さない。
+
+## 1.24 = 末尾補完の予測合流 + 低確信変換のかな優先（12/06）
+- **並列探索の監査と採用結果:**
+  - **予測変換（`exp/overnight-pred` より採用・`Converter.kt`）:** `tailPos` の既定値を `1 -> 0` にし、`tailCompletions()` を常に計算して通常の予測枠（上限 4）へも流しつつ、独立スロット `TAIL_FIRST` でも提示するようにした（候補バー幅を圧迫せずに未学習語などの打鍵削減率を引き上げ）。
+  - **かな優先判定（`exp/overnight-kana` より採用・`Converter.kt` / `ConverterTest.kt`）:** `kanaFirstCostGap = 3000`・`kanaFirstZenzGap = 4.0f` と `conversionFarBehind()` を追加。ひらがな文が最良で、かつ最有力な漢字変換が単語コスト差 `>= 3000` かつ `zenz` スコア差 `>= 4.0` で大きく劣る場合に限り、3 文字以上の読みでもかなを先頭に維持する（`zenz` 無効時は従来どおり）。
+  - **打ち忘れ補正（`exp/overnight-slip` 監査結果・見送り）:** `S.REPAIR` を先頭へ出す案は `12/04 CONVEVAL dev top1` を `-1.0pt`（86.4% → 85.4%）押し下げ、先頭維持＋`小`マージン緩和でも `SLIPEVAL` 誤爆率 `noise` が許容量を超えた（`1.2%` / `2.2%`）ため、`slipFix()` は v1.23 のまま据え置いた。
+- **計測結果（すべて `zenz=on`、v1.23 → v1.24、`test` は凍結版で 1 回のみ実施）:**
+  - `PREDEVAL`:
+    - 12/04 `dev`: `ksr 6.4% -> 6.7%`（`ksr_new 2.2% -> 2.5%`）、`saved 7.5% -> 8.0%`、`conv1 67.7%`（維持）
+    - 12/04 `test`: `ksr 11.9% -> 12.4%`（`ksr_new 3.4% -> 4.1%`）、`saved 12.9% -> 13.5%`、`conv1 71.5%`（維持）
+    - 12/06 `dev`: `ksr 10.4% -> 10.9%`（`ksr_new 2.5% -> 3.1%`）、`saved 11.6% -> 12.4%`、`conv1 70.9%`（維持）
+    - 12/06 `test`: `ksr 10.2% -> 10.9%`（`ksr_new 0.9% -> 1.9%`）、`saved 14.2% -> 14.9%`、`conv1 65.3%`（維持）
+  - `KANAFIRST`:
+    - 12/04 `dev`: `first 87.3% -> 89.3%`（`wrong 51 -> 36`）、`kana 79.0% -> 86.3%`、`conv top1 90.4%`（維持）
+    - 12/04 `test`: `first 88.2% -> 89.6%`（`wrong 41 -> 30`）、`kana 84.1% -> 89.9%`、`conv top1 89.4%`（維持）
+    - 12/06 `dev`: `first 88.0% -> 89.6%`（`wrong 52 -> 37`）、`kana 82.8% -> 89.2%`、`conv top1 89.7%`（維持）
+    - 12/06 `test`: `first 87.2% -> 88.6%`（`wrong 54 -> 41`）、`kana 79.7% -> 86.5%`、`conv top1 89.8% -> 89.4%`
+  - `CONVEVAL`:
+    - 12/04 `dev`: `one 95.4%` / `taps 1.16` / `top1 86.4%` / `mrr 0.901` / `miss 1.3%`（完全一致）
+    - 12/04 `test`: `one 94.7%` / `taps 1.13` / `top1 85.8%` / `mrr 0.897` / `miss 1.2%`
+    - 12/06 `dev`: `one 94.7%` / `taps 1.13` / `top1 85.8%` / `mrr 0.897` / `miss 1.1%`
+    - 12/06 `test`: `one 95.3% -> 95.1%` / `taps 1.10` / `top1 86.6% -> 86.2%` / `mrr 0.903 -> 0.900` / `miss 1.0%`
+    - `ajimee` (`one 88.5%`, `top1 85.9%`)・`casual` (`one 100.0%`, `top1 93.5%`)（完全一致）
 
 ## 1.23 = 変換精度向上 + 下端スライド領域の上下操作・目印表示（12/06）
 - **変換精度（`Converter.kt` / `LetterSpell.kt`）:**

@@ -272,6 +272,14 @@ class ConverterTest {
         assertEquals("と", top("と"))
     }
 
+    @Test fun kanaFirstMarginNeedsZenz() {
+        conv.history.clear()
+        // the "the conversion is far behind the kana" rule is gated on zenz: without a re-ranker a
+        // natural conversion keeps the first slot as before (Enter still commits the plain kana)
+        val r = "きょうはいいてんきですね"
+        assertTrue(top(r) != r)
+    }
+
     @Test fun dictionaryEntryMatchesExactSurface() {
         val w = dict.entry("わたしはがくせいです", 0, 3, "私")
         assertTrue(w >= 0 && dict.surface(w) == "私")

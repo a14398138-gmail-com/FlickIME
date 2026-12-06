@@ -1108,6 +1108,19 @@ class Converter(
     var reorderZenzGap = 3.0f
 
     /**
+     * How far the best conversion must trail the plain kana (when the kana is the best sentence) in the
+     * word model's cost, and by how much zenz must also disfavor it (its total score), before the kana
+     * keeps the first slot. Below either margin the conversion keeps it, as before.
+     */
+    var kanaFirstCostGap = 3000
+    var kanaFirstZenzGap = 4.0f
+
+    /** Is [conv] clearly less likely than the plain-kana sentence [kana], by both the word model and zenz? */
+    private fun conversionFarBehind(kana: Sentence, conv: Sentence): Boolean =
+        conv.score - kana.score >= kanaFirstCostGap && !kana.zenz.isNaN() && !conv.zenz.isNaN() &&
+            conv.zenz - kana.zenz >= kanaFirstZenzGap
+
+    /**
      * Within each group of candidates covering the same reading length, things the user picked
      * before come first (any kind: words, English, symbols, katakana) and things they passed over
      * move a few places down; the groups themselves keep their order.
@@ -1185,12 +1198,16 @@ class Converter(
             lead === top -> null
             particleVariant != null -> particleVariant
             reading.length <= 2 -> top
+            // a conversion that both the word model and zenz put clearly behind the plain kana is far
+            // more likely a mis-conversion of what was typed in kana than a sentence that was wanted
+            top.surface == reading && conversionFarBehind(top, lead) -> top
             else -> null
         }
         val spelled = LetterSpell.spell(reading)?.joinToString("")
         val preds = predictions(reading, context)
         val topIsKana = top.surface == reading || top.surface == kata
-        val tails = if (tailPredictions && tailPos != 0) tailCompletions(reading, context) else emptyList()
+        // the completed last word is listed among the predictions and also offered on its own (TAIL_FIRST)
+        val tails = if (tailPredictions) tailCompletions(reading, context) else emptyList()
 
         // an alternative that only re-spells one-kana pieces of a sentence already shown (a particle / auxiliary
         // turned into a single kanji or katakana) is n-gram noise: it is skipped so the slots go to real variants
@@ -1491,8 +1508,11 @@ class Converter(
     var tailMax = System.getenv("EVAL_TAIL_MAX")?.toInt() ?: 6
     var tailTake = System.getenv("EVAL_TAIL_TAKE")?.toInt() ?: 2
     var tailOwnOnly = System.getenv("EVAL_TAIL_OWN") == "1"
-    /** 0: with the other predictions; 1: after the exact words; 2: after the kana. */
-    var tailPos = System.getenv("EVAL_TAIL_POS")?.toInt() ?: 1
+    /**
+     * Where the completion of the last word is offered: 0 = with the other predictions (and on its own at
+     * TAIL_FIRST), 1 = after the exact words, 2 = after the kana.
+     */
+    var tailPos = System.getenv("EVAL_TAIL_POS")?.toInt() ?: 0
 
     fun tailCandidates(reading: String, context: String): List<Candidate> =
         if (!tailPredictions) emptyList() else tailCandidates(tailCompletions(reading, context), reading.length)
