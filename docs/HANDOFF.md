@@ -6,13 +6,20 @@
 - FlickIME は作者 1 人（POCO F7）だけが使う、Android 用の日本語フリック IME。
 - 依頼ごとに次の流れで進めている:
   1. 変更する
-  2. `app/build.gradle.kts` の versionCode / versionName を 1 つ上げる（いまは 1.25）
+  2. `app/build.gradle.kts` の versionCode / versionName を 1 つ上げる（いまは 1.26）
   3. `./gradlew -q testDebugUnitTest assembleDebug` でテストとビルドを通す
   4. コミットして main に push する
   5. APK を作者に渡す
 - 会話は日本語でする。結論から書き、平易な言葉で説明する。
 - コミットメッセージは英語で書き、末尾に作業したモデルの Co-Authored-By 行を付ける。
 - `eval/`、`out/`、作者のログ（*.jsonl / *.txt）、ツイートで学習したモデルは、作者の私的なデータ。コミットにも返答にも書き写さない。
+
+## 1.26 = カーソル移動の入力欄貫通を防止（12/07）
+- **入力欄内クランプ制御（`CursorMover.kt` / `FlickIMEService.kt` / `CursorMoverTest.kt`）:**
+  - スペースキースライド・`◀▶` のタップ／長押し／スライド・下端ストリップでのカーソル移動（`Action.CursorLeft` / `CursorRight` / `Left` / `Right`、未変換時）について、生の `DPAD_LEFT` / `DPAD_RIGHT` キー送信を原則やめ、`getSurroundingText`（API 31+）または `getTextBeforeCursor` / `getTextAfterCursor` / `getSelectedText` から周辺テキストウィンドウを取得して書記素（`BreakIterator`）単位で `InputConnection.setSelection()` を行うように変更した（`TYPE_NULL` の端末アプリ等のみ従来の DPAD 送信を維持）。
+  - テキストの先頭・末尾や空欄では `MoveAction.Stay` として無操作で止め、Android のフォーカス探索による他ビュー／ボタンへの貫通を防止した。選択範囲がある場合は進行側の端へ収縮し、非同期エディタでの連続スライド向けに 100ms の楽観的ペンディング位置追跡も入れた。
+  - 下端ストリップの上下移動（`Action.CursorUp` / `CursorDown`）についても、単一行入力欄（`TYPE_CLASS_TEXT` 非複数行など）やドキュメントの先頭・末尾では DPAD 上下を送らないようにガードした。
+  - 純粋ユニットテスト `CursorMoverTest` を追加し、境界停止・選択範囲収縮・サロゲートペア／結合文字／CRLF・オフセット計算・連続スライド・上下移動ガードを検証。
 
 ## 1.25 = 打ち忘れ厳密探索 (`nBestOneFix`) + バイト完全一致の約 2.8 倍高速化（12/07）
 - **打ち忘れ補正の強化（`Converter.kt` / `ConverterTest.kt`）:**

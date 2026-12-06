@@ -973,6 +973,10 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         inputRoot?.let { r -> r.rootWindowInsets?.let { applyNavInset(it) } }
         redrawAll()
         if (!restarting) badReports.finish(confirmed = false)
+        lastSelStart = info.initialSelStart
+        lastSelEnd = info.initialSelEnd
+        lastSel = if (info.initialSelStart >= 0 && info.initialSelStart == info.initialSelEnd) info.initialSelStart else -1
+        cursorMover.reset()
         english.reset()
         resetComposition()
         if (::clipPanel.isInitialized && clipOpen) showClips(false)
@@ -1000,6 +1004,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         notice(null); bin.end()
         flushComposeDelete()
         super.onFinishInputView(finishingInput)
+        cursorMover.reset()
         if (reading.isNotEmpty()) commitKana()
         learner.corrections.finish()
         learner.clearPairs()
@@ -1037,6 +1042,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         notice(null)
         english.endGlide()
         learner.corrections.endRun()
+        cursorMover.reset()
         if (cursorLeftComposition()) dropComposition()
         if (mode == Mode.ALPHA) english.trackTyped(text)
         if (mode != Mode.KANA) {
@@ -1066,6 +1072,9 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         // the user moved the cursor away and the editor dropped our composing region without telling us
         if (cursorLeftComposition()) dropComposition()
         english.beforeAction(action)
+        if (action != Action.CursorLeft && action != Action.CursorRight && action != Action.Left && action != Action.Right) {
+            cursorMover.reset()
+        }
         when (action) {
             Action.Backspace -> when {
                 selected >= 0 -> { selected = -1; showComposing(); renderCandidates() }
@@ -1118,10 +1127,10 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
             Action.CursorLeft -> moveCursor(-1)
             Action.CursorRight -> moveCursor(+1)
             // vertical drift in the strip: only outside a composition, so it never disturbs one
-            Action.CursorUp -> if (reading.isEmpty()) sendKey(KeyEvent.KEYCODE_DPAD_UP)
-            Action.CursorDown -> if (reading.isEmpty()) sendKey(KeyEvent.KEYCODE_DPAD_DOWN)
-            Action.Left -> if (reading.isEmpty()) sendKey(KeyEvent.KEYCODE_DPAD_LEFT) else moveBoundary(-1)
-            Action.Right -> if (reading.isEmpty()) sendKey(KeyEvent.KEYCODE_DPAD_RIGHT) else moveBoundary(+1)
+            Action.CursorUp -> if (reading.isEmpty()) moveCursorVertical(-1)
+            Action.CursorDown -> if (reading.isEmpty()) moveCursorVertical(+1)
+            Action.Left -> moveCursor(-1)
+            Action.Right -> moveCursor(+1)
             Action.Mode -> {
                 if (reading.isNotEmpty()) { if (selected >= 0) commitCandidate(selected) else commitKana() }
                 mode = if (mode == Mode.KANA) Mode.ALPHA else Mode.KANA
@@ -1173,7 +1182,10 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
     override fun onUpdateSelection(oldSelStart: Int, oldSelEnd: Int, newSelStart: Int, newSelEnd: Int,
                                    candidatesStart: Int, candidatesEnd: Int) {
         super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd)
+        lastSelStart = newSelStart
+        lastSelEnd = newSelEnd
         lastSel = if (newSelStart == newSelEnd) newSelStart else -1
+        cursorMover.onSelectionUpdated(newSelStart, newSelEnd)
         // While our own commit/composing edits are in flight the editor briefly reports no
         // composing region (candidatesStart < 0); that is not the user moving the cursor.
         val movedOutside = candidatesStart >= 0 &&
@@ -1208,6 +1220,9 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
     private var lastComposeAt = 0L
     /** The editor's cursor as last reported (-1 = a selection / unknown). */
     private var lastSel = -1
+    private var lastSelStart = -1
+    private var lastSelEnd = -1
+    private val cursorMover = CursorMover()
 
     /** Cursor inside the (unconverted) composition, or -1 = at its end. */
     private var cur = -1
@@ -1343,9 +1358,70 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
      * The slides (◀▶ held, the space bar, the strip below the keys): one place per step, the same as tapping ◀▶.
      * In the composition the cursor is also where the first segment ends, so there is one thing to move.
      */
+    private fun readTextWindow(ic: android.view.inputmethod.InputConnection): CursorMover.TextWindow? {
+        if ((currentInputEditorInfo?.inputType ?: InputType.TYPE_NULL) == InputType.TYPE_NULL) return null
+        fun recoverOffset(a: Int, b: Int, etFallback: Boolean): Int {
+            val ls = lastSelStart
+            val le = lastSelEnd
+            if (ls >= 0 && le >= 0) {
+                val lo = minOf(ls, le)
+                val hi = maxOf(ls, le)
+                if (lo >= a && hi - lo == b - a) return lo - a
+            }
+            if (etFallback && ls < 0) {
+                val et = ic.getExtractedText(android.view.inputmethod.ExtractedTextRequest(), 0)
+                if (et != null && et.startOffset >= 0 && et.selectionStart >= 0 && et.selectionEnd >= 0) {
+                    val lo = et.startOffset + minOf(et.selectionStart, et.selectionEnd)
+                    val hi = et.startOffset + maxOf(et.selectionStart, et.selectionEnd)
+                    if (lo >= a && hi - lo == b - a) return lo - a
+                }
+            }
+            return -1
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val st = ic.getSurroundingText(64, 64, 0)
+            if (st != null && st.selectionStart >= 0 && st.selectionEnd >= 0) {
+                val s = st.text.toString()
+                val a = minOf(st.selectionStart, st.selectionEnd).coerceIn(0, s.length)
+                val b = maxOf(st.selectionStart, st.selectionEnd).coerceIn(0, s.length)
+                val off = if (st.offset >= 0) st.offset else recoverOffset(a, b, etFallback = false)
+                return CursorMover.TextWindow(s, a, b, off)
+            }
+        }
+        val bRaw = ic.getTextBeforeCursor(64, 0)?.toString()
+        val aRaw = ic.getTextAfterCursor(64, 0)?.toString()
+        if (bRaw == null && aRaw == null) return null
+        val before = bRaw.orEmpty()
+        val after = aRaw.orEmpty()
+        val sel = ic.getSelectedText(0)?.toString().orEmpty()
+        val s = before + sel + after
+        val a = before.length
+        val b = a + sel.length
+        return CursorMover.TextWindow(s, a, b, recoverOffset(a, b, etFallback = true))
+    }
+
     private fun moveCursor(delta: Int) {
-        if (reading.isEmpty()) sendKey(if (delta < 0) KeyEvent.KEYCODE_DPAD_LEFT else KeyEvent.KEYCODE_DPAD_RIGHT)
-        else moveBoundary(delta)
+        if (reading.isNotEmpty()) {
+            cursorMover.reset()
+            moveBoundary(delta)
+            return
+        }
+        val ic = currentInputConnection ?: return
+        val win = readTextWindow(ic)
+        when (val act = cursorMover.planHorizontal(win, delta, android.os.SystemClock.uptimeMillis())) {
+            CursorMover.MoveAction.Stay -> Unit
+            is CursorMover.MoveAction.SetSelection -> ic.setSelection(act.pos, act.pos)
+            is CursorMover.MoveAction.SendDpad -> sendKey(if (act.delta < 0) KeyEvent.KEYCODE_DPAD_LEFT else KeyEvent.KEYCODE_DPAD_RIGHT)
+        }
+    }
+
+    private fun moveCursorVertical(delta: Int) {
+        val ic = currentInputConnection ?: return
+        val inputType = currentInputEditorInfo?.inputType ?: InputType.TYPE_NULL
+        val win = readTextWindow(ic)
+        if (cursorMover.canMoveVertical(inputType, win, delta)) {
+            sendKey(if (delta < 0) KeyEvent.KEYCODE_DPAD_UP else KeyEvent.KEYCODE_DPAD_DOWN)
+        }
     }
 
     private fun moveBoundary(delta: Int) {
