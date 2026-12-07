@@ -1829,13 +1829,13 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
                     if (conv.zenz == null) return@execute
                     if (sl in 1 until r.length) {
                         val left = r.substring(0, sl)
-                        val leftNeeded = left.length >= 2 && !conv.zenzRanked(left, ctx)
+                        val leftNeeded = left.length >= 2 && !conv.zenzRanked(left, ctx) && conv.shouldRunLiveZenz(left, ctx)
                         if (leftNeeded) conv.zenzRerank(left, ctx)
                         if (my != seq || cursorSliding) return@execute
                         val leftSurf = Converter.pickLiveCandidate(conv.candidates(left, ctx), left.length)?.surface ?: left
                         val right = r.substring(sl)
                         val rightCtx = (ctx + leftSurf).takeLast(40)
-                        val rightNeeded = right.length >= 2 && !conv.zenzRanked(right, rightCtx)
+                        val rightNeeded = right.length >= 2 && !conv.zenzRanked(right, rightCtx) && conv.shouldRunLiveZenz(right, rightCtx)
                         if (rightNeeded) conv.zenzRerank(right, rightCtx)
                         if (my != seq || cursorSliding) return@execute
                         if (!leftNeeded && !rightNeeded) return@execute
@@ -1845,7 +1845,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
                         splitLeft2 = split2.leftSurface.length
                         filtered2
                     } else {
-                        if (conv.zenzRanked(r, ctx)) return@execute
+                        if (!conv.shouldRunLiveZenz(r, ctx)) return@execute
                         conv.zenzRerank(r, ctx)
                         if (my != seq || cursorSliding) return@execute
                         val filtered2 = conv.candidates(r, ctx)

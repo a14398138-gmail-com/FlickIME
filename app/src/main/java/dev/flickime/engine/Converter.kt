@@ -603,6 +603,13 @@ class Converter(
     private val cache = object : LinkedHashMap<String, List<Sentence>>(32, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<Sentence>>?) = size > 24
     }
+    /**
+     * N-best paths the ranking did not need (beyond [nbestKeep]), kept per reading so [candidates] can still
+     * list them at the very end: reachable without giving up a place in the bar.
+     */
+    private val surplus = object : LinkedHashMap<String, List<Sentence>>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<Sentence>>?) = size > 24
+    }
     private var cacheVersion = -1L
 
     /** Neural re-ranker (optional). */
@@ -620,17 +627,17 @@ class Converter(
 
     /** Add zenz's greedy generation to the candidates it scores (tuning knobs). */
     var zenzGenerate = false
-    var zenzGenPenalty = 0
+    var zenzGenPenalty = -2000
 
     /** Weight of the n-gram score (per 1000) against zenz's log-likelihood (nats). */
-    var zenzWeight = 0.20f
+    var zenzWeight = 0.15f
     private val zenzCache = object : LinkedHashMap<String, List<Sentence>>(32, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<Sentence>>?) = size > 24
     }
 
     private fun checkVersion() {
         val v = history.version.toLong() * 1_000_003L + userDict.version
-        if (v != cacheVersion) { cache.clear(); zenzCache.clear(); synchronized(phraseCache) { phraseCache.clear() }; cacheVersion = v }
+        if (v != cacheVersion) { cache.clear(); zenzCache.clear(); surplus.clear(); synchronized(phraseCache) { phraseCache.clear() }; cacheVersion = v }
     }
 
     /** zenz results depend on the text before the composition, so it is part of the key. */
@@ -896,10 +903,11 @@ class Converter(
             listOf(Sentence(toSegments(viterbi(lat)), 0))
         } else {
             // a wider A* search, narrowed by the trigram LM to what zenz gets to score
-            nBest(lat, nbestSearch)
+            val all = nBest(lat, nbestSearch)
                 .map { (nodes, cost) -> Sentence(toSegments(nodes), cost + lmScore(nodes, reading)) }
                 .sortedBy { it.score }
-                .take(nbestKeep)
+            surplus[reading] = all.drop(nbestKeep)
+            all.take(nbestKeep)
         }.ifEmpty { listOf(Sentence(listOf(reading.length to reading), 0)) }
         val withDigits = if (numbers) withDigitVariants(result, reading) else result
         cache[key] = withDigits
@@ -1432,6 +1440,18 @@ class Converter(
             conv.zenz - kana.zenz >= kanaFirstZenzGap
 
     /**
+     * Sort key for a history-boosted candidate at [index] within its group, with history weight
+     * [score] (UserHistory: 450 per weight point, an explicit pick counts 2). A repeated pick
+     * (two picks or more) goes to the front; a weaker pick only moves up by its weight, and one
+     * already in the first three slots keeps the old jump to the front.
+     */
+    internal fun historyRankKey(index: Int, score: Int): Double = when {
+        score <= 0 -> index.toDouble()
+        score >= 1800 || index <= 2 -> -1_000_000.0 - score
+        else -> index - score / 450.0
+    }
+
+    /**
      * Within each group of candidates covering the same reading length, things the user picked
      * before come first (any kind: words, English, symbols, katakana) and things they passed over
      * move a few places down; the groups themselves keep their order.
@@ -1460,7 +1480,7 @@ class Converter(
                 if (sc > 0) {
                     val cz = if (len == reading.length) zenzBySurface?.get(c.surface) else null
                     if (cz != null && leadZenz != null && cz - leadZenz > reorderZenzGap) it.index.toDouble()
-                    else -1_000_000.0 - sc
+                    else historyRankKey(it.index, sc)
                 } else it.index + (if (sc < 0) 3.5 * (-sc) / 600.0 else 0.0)
             }.map { list[it.value] }
             slots.forEachIndexed { k, slot -> out[slot] = sorted[k] }
@@ -1539,6 +1559,7 @@ class Converter(
         }
         fun sentence(s: Sentence) = Candidate(s.surface, n, Candidate.Kind.SENTENCE, s.segments)
         val deferredAlts = ArrayList<Candidate>()
+        val tail = ArrayList<Candidate>()
         // the next-best sentence when it is nearly as likely as the lead (a likelier pick than a partial commit)
         val closeSecond = ranked.firstOrNull {
             it !== lead && it.surface != reading && it.surface != kata && !(altSkip && trivialVariant(path, it.segments))
@@ -1691,7 +1712,25 @@ class Converter(
                     if (idx == 0) symbols[r]?.take(8)?.forEach { yield(Candidate(it, l, Candidate.Kind.SYMBOL)) }
                 }
             },
-            S.DEFERRED_ALT to sequence { yieldAll(deferredAlts) },
+            S.DEFERRED_ALT to sequence {
+                yieldAll(deferredAlts)
+                // N-best paths past the ranking, and more words at the boundaries the best sentences
+                // agree on: kept after reorder at the very end, so no place in the bar can change
+                val extra: List<Sentence> = synchronized(this@Converter) { surplus[reading] } ?: emptyList()
+                for (s in extra) tail.add(sentence(s))
+                val bounds = LinkedHashSet<Int>()
+                for (s in ranked.take(3)) {
+                    var off = 0
+                    for ((len, _) in s.segments) { off += len; if (off in 1 until n) bounds.add(off) }
+                }
+                for (l in bounds) {
+                    val r = reading.substring(0, l)
+                    words(r, 8).forEach { tail.add(Candidate(it, l, Candidate.Kind.WORD)) }
+                    tail.add(Candidate(r, l, Candidate.Kind.KANA))
+                    tail.add(Candidate(Kana.toKatakana(r), l, Candidate.Kind.KANA))
+                    for (s in synchronized(this@Converter) { ngramSentences(r) }.take(1)) tail.add(Candidate(s.surface, l, Candidate.Kind.PREDICTION, s.segments, fullReading = r))
+                }
+            },
         )
 
         // ---- 2. the slot plan
@@ -1758,7 +1797,20 @@ class Converter(
                     out.putIfAbsent(c.surface to c.consumed, c) == null) c.source = slot.source
             }
         }
-        return reorder(out.values.toList(), reading, ranked)
+        val res = reorder(out.values.toList(), reading, ranked)
+        if (tail.isEmpty()) return res
+        val tailed = ArrayList<Candidate>(res.size + tail.size)
+        tailed.addAll(res)
+        val seen = HashSet<Pair<String, Int>>(out.size * 2)
+        for (c in res) seen.add(c.surface to c.consumed)
+        for (c in tail) {
+            if (tailed.size >= limit) break
+            if (!c.surface.any { ch -> ch == '゙' || ch == '゚' || ch == '゜' && c.surface.length > 1 } && seen.add(c.surface to c.consumed)) {
+                c.source = S.DEFERRED_ALT
+                tailed.add(c)
+            }
+        }
+        return tailed
     }
 
     /** [conv] with its one-kana words left in kana (a particle turned into a single kanji), or null. */
@@ -2072,6 +2124,26 @@ class Converter(
         add(Candidate(Kana.toKatakana(left), k, Candidate.Kind.KANA))
         add(Candidate(reading, n, Candidate.Kind.KANA))
         return LiveSplit(leftSurface, rightSurface, out.values.toList())
+    }
+
+    /**
+     * Live Conversion: skip the zenz pass when the exact reading+surface has been committed this many
+     * times (0 = off). A pick repeated this often is already the n-gram top, and zenz rarely overrides it.
+     */
+    var liveZenzSkipPicks = 3
+
+    /**
+     * Whether Live Conversion should spend a zenz pass on [reading]: false when zenz cannot reorder anything
+     * (fewer than two whole-reading sentences), when it already ranked this reading in this context, or when
+     * the live top-1 is a strongly learned pick (the exact reading+surface committed [liveZenzSkipPicks] times).
+     * Live mode only; standard conversion never calls this.
+     */
+    fun shouldRunLiveZenz(reading: String, context: String = ""): Boolean {
+        if (reading.length < 2) return false
+        if (zenzRanked(reading, context)) return false
+        if (ngramSentences(reading).size < 2) return false
+        val top = pickLiveCandidate(candidates(reading, context), reading.length)?.surface ?: return true
+        return liveZenzSkipPicks <= 0 || history.count(reading, top) < liveZenzSkipPicks
     }
 
     companion object {

@@ -1,6 +1,7 @@
 package dev.flickime.engine
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -107,6 +108,17 @@ class ConverterTest {
         assertTrue(c1[0] != c0[0])
         assertTrue(c0[0] in c1.take(6)) // dropped a little, not buried
         h.clear()
+    }
+
+    @Test fun historyRankKeyJumpsOnlyForStrongOrNearFrontPicks() {
+        // a buried single pick (one explicit pick = weight 900) only moves up by its weight
+        assertEquals(1.0, conv.historyRankKey(3, 900), 0.0)
+        // a repeated pick (two explicit picks = 1800) goes to the front
+        assertTrue(conv.historyRankKey(9, 1800) < -1_000_000)
+        // a pick already in the first three slots keeps jumping to the front
+        assertTrue(conv.historyRankKey(2, 450) < -1_000_000)
+        // no history: the natural order
+        assertEquals(5.0, conv.historyRankKey(5, 0), 0.0)
     }
 
     @Test fun sentenceWordsAreLearnedAndUndoable() {
@@ -414,6 +426,35 @@ class ConverterTest {
     }
 
     @Test
+    fun shouldRunLiveZenzSkipsShortReadingsAndStronglyLearnedPicks() {
+        conv.history.clear()
+        val saved = conv.liveZenzSkipPicks
+        try {
+            // one character: the service never schedules zenz for it
+            assertFalse(conv.shouldRunLiveZenz("あ"))
+            // no history: the pass runs exactly when zenz has more than one sentence to reorder
+            for (r in listOf("きょうはくるまでいく", "にほんごにゅうりょく", "あした")) {
+                assertEquals(conv.sentences(r).size >= 2, conv.shouldRunLiveZenz(r))
+            }
+            // the exact live top-1 picked three times is a high-confidence n-gram choice: skip zenz
+            val r = "きょうはくるまでいく"
+            assertTrue(conv.sentences(r).size >= 2)
+            val top = Converter.pickLiveCandidate(conv.candidates(r), r.length)!!.surface
+            conv.liveZenzSkipPicks = 3
+            repeat(2) { conv.history.learn(r, top, weight = 1) }
+            assertTrue(conv.shouldRunLiveZenz(r))
+            conv.history.learn(r, top, weight = 1)
+            assertFalse(conv.shouldRunLiveZenz(r))
+            // the knob turns the rule off
+            conv.liveZenzSkipPicks = 0
+            assertTrue(conv.shouldRunLiveZenz(r))
+        } finally {
+            conv.liveZenzSkipPicks = saved
+            conv.history.clear()
+        }
+    }
+
+    @Test
     fun surfaceToReadingOffsetMapsBoundariesAndMidSegments() {
         val segs = listOf(3 to "今日", 1 to "は", 3 to "車", 1 to "で", 2 to "行く")
         // Boundaries: "今日|は|車|で|行く" (surfaceLen=7, readingLen=10)
@@ -440,5 +481,24 @@ class ConverterTest {
         assertEquals(0, Converter.surfaceToReadingOffset(-2, 7, 10, segs))
         assertEquals(10, Converter.surfaceToReadingOffset(20, 7, 10, segs))
         assertEquals(0, Converter.surfaceToReadingOffset(1, 7, 0, segs))
+    }
+
+    @Test
+    fun pathsPastTheBarStayReachableAtTheEnd() {
+        conv.history.clear()
+        val r = "きょうはいいてんきですね"
+        val c = conv.candidates(r)
+        assertEquals(Candidate.Source.FIRST_SENTENCE, c.first().source)
+        // prefix completions kept as predictions on their own reading (last-resort entries)
+        assertTrue(c.any { it.kind == Candidate.Kind.PREDICTION && it.fullReading != null && it.consumed in 1 until r.length })
+        // when the ranking keeps only the best path, the other N-best paths are still listed
+        conv.nbestKeep = 1
+        try {
+            val r2 = "あしたはきょうよりさむいですね"
+            val c2 = conv.candidates(r2)
+            assertTrue(c2.any { it.kind == Candidate.Kind.SENTENCE && it.consumed == r2.length && it.source == Candidate.Source.DEFERRED_ALT })
+        } finally {
+            conv.nbestKeep = Converter.NBEST
+        }
     }
 }
