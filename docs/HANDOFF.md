@@ -6,13 +6,19 @@
 - FlickIME は作者 1 人（POCO F7）だけが使う、Android 用の日本語フリック IME。
 - 依頼ごとに次の流れで進めている:
   1. 変更する
-  2. `app/build.gradle.kts` の versionCode / versionName を 1 つ上げる（いまは 1.29）
+  2. `app/build.gradle.kts` の versionCode / versionName を 1 つ上げる（いまは 1.30）
   3. `./gradlew -q testDebugUnitTest assembleDebug` でテストとビルドを通す
   4. コミットして main に push する
   5. APK を作者に渡す
 - 会話は日本語でする。結論から書き、平易な言葉で説明する。
 - コミットメッセージは英語で書き、末尾に作業したモデルの Co-Authored-By 行を付ける。
 - `eval/`、`out/`、作者のログ（*.jsonl / *.txt）、ツイートで学習したモデルは、作者の私的なデータ。コミットにも返答にも書き写さない。
+
+## 1.30 = ライブ変換中の文章途中タップで区切り変更＋ひらがな戻り（12/07）
+- **文章途中タップ時の読み位置マッピング（`Converter.kt` / `FlickIMEService.kt` / `ConverterTest.kt` / `SettingsActivity.kt`）:**
+  - `Converter.surfaceToReadingOffset` を追加し、ライブ変換表示中の未確定文の途中をタップした際に `liveCandidate.segments`（および複数文字文節内の比例補間／セグメント情報なし時のフォールバック）を使って表記オフセットから対応するひらがな読みの境界位置を逆算できるようにした。
+  - `FlickIMEService.onUpdateSelection` でライブ変換文中の途中タップを検知すると、`cur` を算出した境界位置へ移し、`liveHoldKana = true` にして入力欄をひらがな表示（前半ハイライト＋タップ位置カーソル）へ戻しつつ、候補バーにはその区切りの候補を表示する（文末タップ時は全文ライブ変換に戻る）。
+  - `ConverterTest` に `surfaceToReadingOffsetMapsBoundariesAndMidSegments` テストを追加。
 
 ## 1.29 = ライブ変換中の削除でもひらがな表示に戻す（12/07）
 - **削除時のひらがな一時戻り（`FlickIMEService.kt` / `SettingsActivity.kt`）:**

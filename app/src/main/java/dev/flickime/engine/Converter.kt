@@ -2098,5 +2098,41 @@ class Converter(
         /** Picks the leading full-reading conversion candidate suitable for live display (never a prediction). */
         fun pickLiveCandidate(candidates: List<Candidate>, readingLen: Int): Candidate? =
             candidates.firstOrNull { it.consumed == readingLen && it.kind != Candidate.Kind.PREDICTION && it.fullReading == null }
+
+        /**
+         * Maps a tapped cursor offset [surfacePos] inside the displayed composing text (length [surfaceLen])
+         * back to the corresponding index in the hiragana reading (length [readingLen]) using [segments]
+         * (`(readingLen, surface)` pairs) when available, interpolating proportionally inside multi-char segments.
+         */
+        fun surfaceToReadingOffset(
+            surfacePos: Int,
+            surfaceLen: Int,
+            readingLen: Int,
+            segments: List<Pair<Int, String>>?,
+        ): Int {
+            if (readingLen <= 0 || surfacePos <= 0) return 0
+            if (surfaceLen <= 0 || surfacePos >= surfaceLen) return readingLen
+            if (!segments.isNullOrEmpty()) {
+                var sAcc = 0
+                var rAcc = 0
+                for ((rLen, segSurf) in segments) {
+                    val sLen = segSurf.length
+                    if (surfacePos <= sAcc + sLen) {
+                        if (sLen <= 0 || rLen <= 0) return rAcc.coerceIn(0, readingLen)
+                        val pInSeg = surfacePos - sAcc
+                        if (pInSeg == 0) return rAcc.coerceIn(0, readingLen)
+                        if (pInSeg == sLen) return (rAcc + rLen).coerceIn(0, readingLen)
+                        val delta = ((pInSeg * rLen + sLen / 2) / sLen)
+                            .coerceIn(if (rLen >= 2) 1 else 0, if (rLen >= 2) rLen - 1 else rLen)
+                        return (rAcc + delta).coerceIn(0, readingLen)
+                    }
+                    sAcc += sLen
+                    rAcc += rLen
+                }
+                return (rAcc + (surfacePos - sAcc)).coerceIn(0, readingLen)
+            }
+            val mapped = (surfacePos * readingLen + surfaceLen / 2) / surfaceLen
+            return mapped.coerceIn(if (readingLen >= 2) 1 else 0, if (readingLen >= 2) readingLen - 1 else readingLen)
+        }
     }
 }

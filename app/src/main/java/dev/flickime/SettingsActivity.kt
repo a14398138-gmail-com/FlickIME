@@ -144,7 +144,7 @@ class SettingsActivity : Activity() {
             isChecked = Prefs.liveConversion(this@SettingsActivity)
             setOnCheckedChangeListener { _, v -> Prefs.setLiveConversion(this@SettingsActivity, v) }
         })
-        col.addView(text("打鍵中はn-gramで即時変換し、手が止まるとzenzで自然な表現に整えます。未確定中の削除やスペースキーの左右スライド中はひらがな表示に戻り、次の入力や指を離したタイミングで再変換します。", 13f))
+        col.addView(text("打鍵中はn-gramで即時変換し、手が止まるとzenzで自然な表現に整えます。未確定中の削除・途中タップ・スペースキーの左右スライドでひらがな表示に戻り、次の入力や指を離したタイミングで再変換します。", 13f))
         val custom = Engine.customZenz(this)
         col.addView(text(if (custom.exists()) "使用中: 読み込んだモデル（${custom.length() / 1_000_000} MB）" else "使用中: 標準のモデル（zenz-v3.2-small）", 13f))
         col.addView(button("zenzモデルを読み込む（.gguf）") {

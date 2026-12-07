@@ -412,4 +412,33 @@ class ConverterTest {
             assertTrue(sp.candidates.any { it.kind == Candidate.Kind.KANA && it.surface == r && it.consumed == r.length })
         }
     }
+
+    @Test
+    fun surfaceToReadingOffsetMapsBoundariesAndMidSegments() {
+        val segs = listOf(3 to "今日", 1 to "は", 3 to "車", 1 to "で", 2 to "行く")
+        // Boundaries: "今日|は|車|で|行く" (surfaceLen=7, readingLen=10)
+        assertEquals(0, Converter.surfaceToReadingOffset(0, 7, 10, segs))
+        assertEquals(3, Converter.surfaceToReadingOffset(2, 7, 10, segs))
+        assertEquals(4, Converter.surfaceToReadingOffset(3, 7, 10, segs))
+        assertEquals(7, Converter.surfaceToReadingOffset(4, 7, 10, segs))
+        assertEquals(8, Converter.surfaceToReadingOffset(5, 7, 10, segs))
+        assertEquals(10, Converter.surfaceToReadingOffset(7, 7, 10, segs))
+
+        // Mid-segment proportional interpolation
+        assertEquals(2, Converter.surfaceToReadingOffset(1, 7, 10, segs)) // middle of "今日"(3)
+        assertEquals(9, Converter.surfaceToReadingOffset(6, 7, 10, segs)) // middle of "行く"(2)
+        assertEquals(2, Converter.surfaceToReadingOffset(1, 2, 4, listOf(4 to "学生")))
+        assertEquals(1, Converter.surfaceToReadingOffset(1, 3, 4, listOf(4 to "日本語")))
+        assertEquals(3, Converter.surfaceToReadingOffset(2, 3, 4, listOf(4 to "日本語")))
+
+        // Trailing raw kana past segments
+        assertEquals(3, Converter.surfaceToReadingOffset(2, 3, 4, listOf(3 to "今日")))
+        assertEquals(4, Converter.surfaceToReadingOffset(3, 3, 4, listOf(3 to "今日")))
+
+        // Fallback without segments & bounds clamping
+        assertEquals(2, Converter.surfaceToReadingOffset(1, 2, 4, null))
+        assertEquals(0, Converter.surfaceToReadingOffset(-2, 7, 10, segs))
+        assertEquals(10, Converter.surfaceToReadingOffset(20, 7, 10, segs))
+        assertEquals(0, Converter.surfaceToReadingOffset(1, 7, 0, segs))
+    }
 }

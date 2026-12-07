@@ -1216,12 +1216,29 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
             // Only a real tap: the cursor actually moved, and not as the echo of our own edit. Some editors
             // report the new composing text before the new cursor, which looked like a tap inside it.
             val ownEcho = android.os.SystemClock.uptimeMillis() - lastComposeAt < 250
+            val compLen = candidatesEnd - candidatesStart
             if (!ownEcho && !cursorSliding && newSelStart != oldSelStart && newSelStart == newSelEnd && selected < 0 &&
-                (!liveMode || shownComposing == reading.toString()) &&
-                candidatesEnd - candidatesStart == reading.length) {
-                val p = newSelStart - candidatesStart
-                val next = if (p >= reading.length) -1 else p
-                if (next != cur) { cur = next; shownCaret = caret; refresh() }
+                shownComposing.isNotEmpty() && compLen == shownComposing.length) {
+                val p = (newSelStart - candidatesStart).coerceIn(0, shownComposing.length)
+                val rStr = reading.toString()
+                val mapped = if (shownComposing == rStr) p else {
+                    val live = liveCandidate
+                    val segs = if (live != null && shownComposing.startsWith(live.surface)) live.segments else null
+                    Converter.surfaceToReadingOffset(p, shownComposing.length, reading.length, segs)
+                }
+                val next = if (mapped >= reading.length) -1 else mapped
+                if (liveMode) {
+                    if (next != cur || (!liveHoldKana && next >= 0)) {
+                        cur = next
+                        liveHoldKana = next >= 0
+                        shownCaret = caret
+                        refresh()
+                    }
+                } else if (next != cur) {
+                    cur = next
+                    shownCaret = caret
+                    refresh()
+                }
             }
         }
         if (reading.isEmpty() && (newSelStart != oldSelStart || newSelEnd != oldSelEnd) && candidatesStart < 0) {
