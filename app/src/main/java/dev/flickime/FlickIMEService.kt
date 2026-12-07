@@ -972,6 +972,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         showExpandButton = Prefs.expandButton(this)
         liveMode = Prefs.liveConversion(this)
         cursorSliding = false
+        liveHoldKana = false
         super.onStartInputView(info, restarting)
         // rebuild the view when the theme was switched in settings
         if (::theme.isInitialized && themeKey != Prefs.themeKey(this)) setInputView(onCreateInputView())
@@ -1010,6 +1011,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         flushComposeDelete()
         super.onFinishInputView(finishingInput)
         cursorSliding = false
+        liveHoldKana = false
         cursorMover.reset()
         if (reading.isNotEmpty()) commitCurrent()
         learner.corrections.finish()
@@ -1065,6 +1067,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         reading.insert(at, text)
         if (missedMa.isNotEmpty()) setMissedMa(missedMa.map { if (it >= at) it + text.length else it }.toSet())
         cur = if (cur >= 0 && at + text.length < reading.length) at + text.length else -1
+        liveHoldKana = false
         refresh()
     }
 
@@ -1084,7 +1087,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         }
         when (action) {
             Action.Backspace -> when {
-                selected >= 0 -> { selected = -1; showComposing(); renderCandidates() }
+                selected >= 0 -> { selected = -1; if (liveMode) liveHoldKana = true; showComposing(); renderCandidates() }
                 reading.isNotEmpty() -> {
                     val at = caret
                     if (at == 0) {
@@ -1105,6 +1108,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
                         setMissedMa(emptySet())
                         if (cur >= 0) cur = at - 1
                         if (reading.isEmpty()) cur = -1
+                        if (liveMode) liveHoldKana = true
                         learner.resetCompound(); refresh()
                     }
                 }
@@ -1112,7 +1116,8 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
             }
             Action.Space -> when {
                 reading.isNotEmpty() && candidates.isNotEmpty() -> {
-                    val alreadyLiveTop = liveMode && selected < 0 && candidates.size > 1 && liveCandidate != null &&
+                    val alreadyLiveTop = liveMode && !liveHoldKana && !cursorSliding && selected < 0 &&
+                        candidates.size > 1 && liveCandidate != null &&
                         candidates[0].surface == liveCandidate!!.surface && candidates[0].consumed == liveCandidate!!.consumed
                     selected = if (alreadyLiveTop) 1 else (selected + 1) % candidates.size
                     showComposing(); renderCandidates()
@@ -1149,9 +1154,9 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
                 if (selected >= 0) { selected = -1 }
                 val at = caret
                 val next = if (at > 0) Layouts.cycleDakuten(reading[at - 1]) else null
-                if (next != null) { reading.setCharAt(at - 1, next); learner.resetCompound(); refresh() }
+                if (next != null) { reading.setCharAt(at - 1, next); liveHoldKana = false; learner.resetCompound(); refresh() }
                 // ゛ did nothing here (み, ん…): likely a ま that hit the key below it — the converter tries it
-                else if (at > 0) { setMissedMa(missedMa + at); refresh() }
+                else if (at > 0) { setMissedMa(missedMa + at); liveHoldKana = false; refresh() }
             }
             Action.ToNumber -> {
                 if (reading.isNotEmpty()) { if (selected >= 0) commitCandidate(selected) else commitCurrent() }
@@ -1306,6 +1311,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
     private var liveSplitLeft = -1
     private var liveSegLen = -1
     private var cursorSliding = false
+    private var liveHoldKana = false
     private var pendingZenzTask: Runnable? = null
 
     private fun clearLive() {
@@ -1313,6 +1319,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         liveCandidate = null
         liveSplitLeft = -1
         liveSegLen = -1
+        liveHoldKana = false
     }
 
     override fun onCursorSlide(active: Boolean) {
@@ -1323,6 +1330,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
             bumpSeq()
             showComposing()
         } else {
+            liveHoldKana = false
             val r = reading.toString()
             val sl = segLen
             if (liveCandidate != null && liveReading == r && liveSegLen == sl) {
@@ -1369,7 +1377,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         val ic = currentInputConnection ?: return
         main.removeCallbacks(rainbowTick)
         val r = reading.toString()
-        val useLiveDisplay = liveMode && !cursorSliding
+        val useLiveDisplay = liveMode && !cursorSliding && !liveHoldKana
         val liveExact = liveCandidate != null && liveReading == r && liveSegLen == segLen
         val liveText = if (useLiveDisplay && selected < 0 && r.isNotEmpty()) {
             when {
@@ -1561,7 +1569,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         }
         // In live mode: keep showing the live conversion while typing ahead; skip transient hiragana on backspace/split stop,
         // and show plain hiragana while the user is actively sliding to adjust the boundary.
-        val eagerComposing = cursorSliding || liveCandidate == null ||
+        val eagerComposing = cursorSliding || liveHoldKana || liveCandidate == null ||
             (sl == 0 && cur < 0 && r.startsWith(liveReading) && r.length > liveReading.length) ||
             (liveReading == r && liveSegLen == sl)
         if (eagerComposing) showComposing()
@@ -1611,7 +1619,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
                 liveCandidate = liveCand
                 liveSplitLeft = splitLeft
                 liveSegLen = sl
-                if (!cursorSliding) showComposing()
+                if (!cursorSliding && !liveHoldKana) showComposing()
                 renderCandidates()
                 if (!cursorSliding && needsZenz && selected < 0) scheduleLiveZenz(my, r, sl, ctx)
             }
@@ -1666,7 +1674,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
                     liveCandidate = liveCand2
                     liveSplitLeft = splitLeft2
                     liveSegLen = sl
-                    if (changed) showComposing()
+                    if (changed && !liveHoldKana) showComposing()
                     renderCandidates()
                 }
             }
@@ -1676,7 +1684,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
     }
 
     private fun commitCurrent() {
-        if (liveMode) commitLive() else commitKana()
+        if (liveMode && !liveHoldKana) commitLive() else commitKana()
     }
 
     private fun commitLive() {

@@ -6,13 +6,18 @@
 - FlickIME は作者 1 人（POCO F7）だけが使う、Android 用の日本語フリック IME。
 - 依頼ごとに次の流れで進めている:
   1. 変更する
-  2. `app/build.gradle.kts` の versionCode / versionName を 1 つ上げる（いまは 1.28）
+  2. `app/build.gradle.kts` の versionCode / versionName を 1 つ上げる（いまは 1.29）
   3. `./gradlew -q testDebugUnitTest assembleDebug` でテストとビルドを通す
   4. コミットして main に push する
   5. APK を作者に渡す
 - 会話は日本語でする。結論から書き、平易な言葉で説明する。
 - コミットメッセージは英語で書き、末尾に作業したモデルの Co-Authored-By 行を付ける。
 - `eval/`、`out/`、作者のログ（*.jsonl / *.txt）、ツイートで学習したモデルは、作者の私的なデータ。コミットにも返答にも書き写さない。
+
+## 1.29 = ライブ変換中の削除でもひらがな表示に戻す（12/07）
+- **削除時のひらがな一時戻り（`FlickIMEService.kt` / `SettingsActivity.kt`）:**
+  - `liveHoldKana` 状態を追加し、ライブ変換オン中に未確定文字列へ `⌫` を行ったときはひらがな表示へ戻して 1 文字ずつ確実に消せるようにした（候補選択中の `⌫` も含む。次の文字入力・濁点／小書き変換・スライド終了で自動的にライブ変換へ復帰、そのまま `Enter` を押せば表示中のひらがなを確定）。
+  - 削除中も候補バー側には更新された候補（および 200ms 停止後の `zenz` 候補）を引き続き表示する。
 
 ## 1.28 = ライブ変換のスライド区切り調整中はひらがな表示に改善（12/07）
 - **スライド中のひらがな一時表示（`KeyboardView.kt` / `FlickIMEService.kt` / `SettingsActivity.kt`）:**
