@@ -138,6 +138,60 @@ class SettingsActivity : Activity() {
         col.addView(text("日本語キーボードを10列のローマ字配列に切り替えます（英字キーボードはそのまま）。q〜pの長押しで数字を入力できます。", 13f))
         col.addView(EditText(this).apply { hint = "ここで試し打ち" })
 
+        col.addView(text("12キーのサイズ調整", 20f))
+        col.addView(text("上の「ここで試し打ち」をタップしてキーボードを出したまま動かすと、リアルタイムで大きさを確認できます。", 13f))
+        var curPad = Prefs.padParams(this)
+        val padSliders = ArrayList<() -> Unit>()
+        fun addPadSlider(min: Int, maxVal: Int, step: Int = 1, get: (PadParams) -> Int, set: (PadParams, Int) -> PadParams, fmt: (Int) -> String) {
+            val caption = text("")
+            fun updateCap(v: Int) { caption.text = fmt(v) }
+            val bar = android.widget.SeekBar(this).apply {
+                max = (maxVal - min) / step
+                progress = ((get(curPad) - min) / step).coerceIn(0, max)
+                updateCap(get(curPad))
+                setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
+                    override fun onProgressChanged(sb: android.widget.SeekBar, p: Int, fromUser: Boolean) {
+                        val v = min + p * step
+                        updateCap(v)
+                        if (fromUser) {
+                            curPad = set(curPad, v).clamped()
+                            Prefs.setPadParams(this@SettingsActivity, curPad)
+                        }
+                    }
+                    override fun onStartTrackingTouch(sb: android.widget.SeekBar) {}
+                    override fun onStopTrackingTouch(sb: android.widget.SeekBar) {}
+                })
+            }
+            padSliders.add {
+                val v = get(curPad)
+                bar.progress = ((v - min) / step).coerceIn(0, bar.max)
+                updateCap(v)
+            }
+            col.addView(caption)
+            col.addView(bar)
+        }
+        addPadSlider(PadParams.MIN_HEIGHT_PCT, PadParams.MAX_HEIGHT_PCT, get = { it.heightPct }, set = { p, v -> p.copy(heightPct = v) }) { v ->
+            "12キーの高さ: ${v}%（1段約 ${(52 * v / 100f).toInt()}dp）"
+        }
+        addPadSlider(PadParams.MIN_WIDTH_PCT, PadParams.MAX_WIDTH_PCT, get = { it.widthPct }, set = { p, v -> p.copy(widthPct = v) }) { v ->
+            "12キーの横幅: ${v}%"
+        }
+        addPadSlider(PadParams.MIN_SIDE_PERMILLE, PadParams.MAX_SIDE_PERMILLE, step = 5, get = { it.sidePermille }, set = { p, v -> p.copy(sidePermille = v) }) { v ->
+            val midTenths = (1000 - 2 * v) / 3
+            "左右ボタンの幅: ${v / 10}.${v % 10}%（中央ひらがな各 ${midTenths / 10}.${midTenths % 10}%）"
+        }
+        addPadSlider(PadParams.MIN_GAP_PCT, PadParams.MAX_GAP_PCT, get = { it.gapPct }, set = { p, v -> p.copy(gapPct = v) }) { v ->
+            "キーの隙間: ${v}%"
+        }
+        addPadSlider(PadParams.MIN_STRIP_DP, PadParams.MAX_STRIP_DP, get = { it.stripExtraDp }, set = { p, v -> p.copy(stripExtraDp = v) }) { v ->
+            "下部スライドバーの広さ: +${v}dp"
+        }
+        col.addView(button("12キーのサイズを初期値に戻す") {
+            curPad = PadParams()
+            Prefs.setPadParams(this, curPad)
+            padSliders.forEach { it() }
+        })
+
         col.addView(text("変換", 20f))
         col.addView(Switch(this).apply {
             text = "zenz（ニューラル変換）で候補を並べ替える"

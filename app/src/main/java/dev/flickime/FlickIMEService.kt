@@ -316,9 +316,38 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
 
     private var crossWindowBlurEnabled = false
     private var blurListener: java.util.function.Consumer<Boolean>? = null
+    private var padParams: PadParams = PadParams()
+
+    private val prefListener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        when {
+            key == null || key.startsWith("pad_") -> {
+                padParams = Prefs.padParams(this)
+                if (::keyboard.isInitialized) keyboard.padParams = padParams
+                if (!floating) {
+                    val pad = bottomStripPx(navInset)
+                    inputRoot?.let { r ->
+                        if (r.paddingBottom != pad) {
+                            r.setPadding(0, 0, 0, pad)
+                            r.requestLayout()
+                            r.invalidate()
+                        }
+                    }
+                }
+                window?.window?.decorView?.requestLayout()
+            }
+            key == "flick_dp" -> if (::keyboard.isInitialized) keyboard.flickThresholdDp = Prefs.flickThresholdDp(this).toFloat()
+            key == "romaji_input" -> {
+                romajiMode = Prefs.romajiInput(this)
+                if (::keyboard.isInitialized) applyMode()
+            }
+            key == "live_conversion" -> liveMode = Prefs.liveConversion(this)
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
+        padParams = Prefs.padParams(this)
+        Prefs.prefs(this).registerOnSharedPreferenceChangeListener(prefListener)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             val wm = getSystemService(WINDOW_SERVICE) as android.view.WindowManager
             crossWindowBlurEnabled = wm.isCrossWindowBlurEnabled
@@ -535,6 +564,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         theme = Theme.of(this)
         themeKey = Prefs.themeKey(this)
         romajiMode = Prefs.romajiInput(this)
+        padParams = Prefs.padParams(this)
         barViews.clear()
         // the empty strip below the keys (over the navigation bar): sliding along it moves the cursor
         // paints are reused every frame so dispatchDraw below never allocates
@@ -742,6 +772,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         keyboard = KeyboardView(this, this, theme).apply {
             topHeadroom = barHeightDp() * dp
             flickThresholdDp = Prefs.flickThresholdDp(this@FlickIMEService).toFloat()
+            padParams = this@FlickIMEService.padParams
         }
         body.addView(keyboard)
         flow = FlowLayout(this).apply { rowHeight = (48 * dp).toInt() }
@@ -959,8 +990,9 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
     /** Bottom cursor-slide strip height: always taller than the bare nav inset so sliding is easy to grab. */
     private fun bottomStripPx(baseNavPx: Int): Int {
         if (floating) return 0
-        val extra = ((if (landscape) 8f else 14f) * dp).toInt()
-        val minH = ((if (landscape) 26f else 48f) * dp).toInt()
+        val extraDp = if (landscape) padParams.stripExtraDp * 0.6f else padParams.stripExtraDp.toFloat()
+        val extra = (extraDp * dp).toInt()
+        val minH = (((if (landscape) 20f else 34f) + extraDp) * dp).toInt()
         return maxOf(baseNavPx + extra, minH)
     }
 
@@ -1017,6 +1049,8 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         showExpandButton = Prefs.expandButton(this)
         liveMode = Prefs.liveConversion(this)
         romajiMode = Prefs.romajiInput(this)
+        padParams = Prefs.padParams(this)
+        if (::keyboard.isInitialized) keyboard.padParams = padParams
         cursorSliding = false
         liveHoldKana = false
         super.onStartInputView(info, restarting)
@@ -1067,6 +1101,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
     }
 
     override fun onDestroy() {
+        runCatching { Prefs.prefs(this).unregisterOnSharedPreferenceChangeListener(prefListener) }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             blurListener?.let { l ->
                 runCatching { (getSystemService(WINDOW_SERVICE) as android.view.WindowManager).removeCrossWindowBlurEnabledListener(l) }

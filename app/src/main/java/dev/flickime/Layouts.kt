@@ -42,6 +42,8 @@ class KeyDef(
     val longPress: List<String>? = null,
     /** Long-press choices while shifted, for symbol keys whose shifted label is another symbol. */
     val shiftedLongPress: List<String>? = null,
+    /** Column index (0..4) on 12-key pads so user-tuned side ratios can resize it dynamically. */
+    val col12: Int = -1,
 ) {
     val letter: Char? get() = if (action == Action.Input && label.length == 1 && label[0] in 'a'..'z') label[0] else null
 }
@@ -59,7 +61,7 @@ object Layouts {
 
     private fun k12(row: Int, col: Int, label: String, action: Action = Action.Input, flicks: List<String?> = listOf(label),
                     rowSpan: Int = 1, accent: Boolean = col == 0 || col == 4, primary: Boolean = false) =
-        KeyDef(cx(col), cw(col), row, label, action, flicks, null, rowSpan, accent, primary, longPress = ROMAN[label])
+        KeyDef(cx(col), cw(col), row, label, action, flicks, null, rowSpan, accent, primary, longPress = ROMAN[label], col12 = col)
 
     /** Long-press on a digit: Roman numerals (0 = ten, eleven, twelve), upper then lower case. */
     private val ROMAN: Map<String, List<String>> = mapOf(

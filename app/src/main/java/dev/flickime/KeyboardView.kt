@@ -147,17 +147,26 @@ class KeyboardView(context: Context, private val listener: Listener, private val
     var floatScale = 0f
         set(v) { field = v; requestLayout(); invalidate() }
 
+    /** User-tunable 12-key pad geometry. */
+    var padParams: PadParams = PadParams()
+        set(v) { if (field != v) { field = v; requestLayout(); invalidate() } }
+
+    private val padHeightScale get() = if (!layout.qwerty) padParams.heightPct / 100f else 1f
+
     /** Rows are lower in landscape so the app keeps most of the screen. */
     private val rowScale get() = if (floatScale > 0f) floatScale else if (landscape) (if (layout.qwerty) 0.78f else 0.7f) else 1f
-    private val labelScale get() = if (floatScale > 0f) floatScale.coerceIn(0.7f, 1.15f) else 1f
+    private val labelScale get() = (if (floatScale > 0f) floatScale.coerceIn(0.7f, 1.15f) else 1f) * (if (!layout.qwerty) padHeightScale.coerceIn(0.82f, 1.18f) else 1f)
 
     /** In landscape the 12-key pads are kept to a thumb-friendly width, centred. */
-    private val contentWidth get() = if (landscape && !layout.qwerty && floatScale == 0f) minOf(width.toFloat(), 460 * dp) else width.toFloat()
+    private val contentWidth get() = if (!layout.qwerty && floatScale == 0f) {
+        val base = if (landscape) minOf(width.toFloat(), 460 * dp) else width.toFloat()
+        base * (padParams.widthPct / 100f)
+    } else width.toFloat()
     private val contentLeft get() = (width - contentWidth) / 2
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val w = MeasureSpec.getSize(widthMeasureSpec)
-        setMeasuredDimension(w, (layout.rows * layout.rowHeightDp * rowScale * dp).toInt())
+        setMeasuredDimension(w, (layout.rows * layout.rowHeightDp * rowScale * padHeightScale * dp).toInt())
     }
 
     private var cachedRects: Array<RectF> = emptyArray()
@@ -166,6 +175,7 @@ class KeyboardView(context: Context, private val listener: Listener, private val
     private var cachedH = -1
     private var cachedFloatScale = -1f
     private var cachedLand = false
+    private var cachedPadParams: PadParams? = null
     private val drawRect = RectF()
     private val trailPath = Path()
     private val neckPath = Path()
@@ -177,18 +187,20 @@ class KeyboardView(context: Context, private val listener: Listener, private val
     private fun ensureRects(): Array<RectF> {
         val land = landscape
         if (cachedLayout === layout && cachedW == width && cachedH == height &&
-            cachedFloatScale == floatScale && cachedLand == land) return cachedRects
+            cachedFloatScale == floatScale && cachedLand == land && cachedPadParams == padParams) return cachedRects
         val keys = layout.keys
         val rh = height / layout.rows.toFloat()
-        val edgePad = if (theme.glass && !layout.qwerty) 2f * dp else 0f
-        val mH = (if (layout.qwerty) 2.5f else 2.2f) * dp
-        val mV = (if (layout.glide) 2.5f else if (layout.qwerty) 3f else 2.6f) * dp
+        val g = if (layout.qwerty) 1f else padParams.gapPct / 100f
+        val edgePad = if (theme.glass && !layout.qwerty) 2f * g * dp else 0f
+        val mH = (if (layout.qwerty) 2.5f else 2.2f * g) * dp
+        val mV = (if (layout.glide) 2.5f else if (layout.qwerty) 3f else 2.6f * g) * dp
         val cw = contentWidth - 2 * edgePad; val cl = contentLeft + edgePad
         cachedRects = Array(keys.size) { i ->
             val k = keys[i]
-            RectF(cl + k.x * cw + mH, k.row * rh + mV, cl + (k.x + k.w) * cw - mH, (k.row + k.rowSpan) * rh - mV)
+            val (kx, kw) = if (k.col12 in 0..4) padParams.colBounds(k.col12) else (k.x to k.w)
+            RectF(cl + kx * cw + mH, k.row * rh + mV, cl + (kx + kw) * cw - mH, (k.row + k.rowSpan) * rh - mV)
         }
-        cachedLayout = layout; cachedW = width; cachedH = height; cachedFloatScale = floatScale; cachedLand = land
+        cachedLayout = layout; cachedW = width; cachedH = height; cachedFloatScale = floatScale; cachedLand = land; cachedPadParams = padParams
         return cachedRects
     }
 
@@ -197,11 +209,13 @@ class KeyboardView(context: Context, private val listener: Listener, private val
         val idx = layout.keys.indexOf(k)
         if (idx >= 0) return rects[idx]
         val rh = height / layout.rows.toFloat()
-        val edgePad = if (theme.glass && !layout.qwerty) 2f * dp else 0f
-        val mH = (if (layout.qwerty) 2.5f else 2.2f) * dp
-        val mV = (if (layout.glide) 2.5f else if (layout.qwerty) 3f else 2.6f) * dp
+        val g = if (layout.qwerty) 1f else padParams.gapPct / 100f
+        val edgePad = if (theme.glass && !layout.qwerty) 2f * g * dp else 0f
+        val mH = (if (layout.qwerty) 2.5f else 2.2f * g) * dp
+        val mV = (if (layout.glide) 2.5f else if (layout.qwerty) 3f else 2.6f * g) * dp
         val cw = contentWidth - 2 * edgePad; val cl = contentLeft + edgePad
-        return RectF(cl + k.x * cw + mH, k.row * rh + mV, cl + (k.x + k.w) * cw - mH, (k.row + k.rowSpan) * rh - mV)
+        val (kx, kw) = if (k.col12 in 0..4) padParams.colBounds(k.col12) else (k.x to k.w)
+        return RectF(cl + kx * cw + mH, k.row * rh + mV, cl + (kx + kw) * cw - mH, (k.row + k.rowSpan) * rh - mV)
     }
 
     private fun out(k: KeyDef, s: String?): String? =

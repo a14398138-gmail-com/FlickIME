@@ -80,6 +80,24 @@ class CommitLog(private val context: Context) {
 
 object Prefs {
     private fun p(c: Context) = c.getSharedPreferences("flickime", Context.MODE_PRIVATE)
+    fun prefs(c: Context): android.content.SharedPreferences = p(c)
+    fun padParams(c: Context): PadParams = PadParams(
+        heightPct = p(c).getInt("pad_height_pct", 100),
+        widthPct = p(c).getInt("pad_width_pct", 100),
+        sidePermille = p(c).getInt("pad_side_permille", 205),
+        gapPct = p(c).getInt("pad_gap_pct", 100),
+        stripExtraDp = p(c).getInt("pad_strip_extra_dp", 14),
+    ).clamped()
+    fun setPadParams(c: Context, v: PadParams) {
+        val q = v.clamped()
+        p(c).edit()
+            .putInt("pad_height_pct", q.heightPct)
+            .putInt("pad_width_pct", q.widthPct)
+            .putInt("pad_side_permille", q.sidePermille)
+            .putInt("pad_gap_pct", q.gapPct)
+            .putInt("pad_strip_extra_dp", q.stripExtraDp)
+            .apply()
+    }
     fun loggingEnabled(c: Context) = p(c).getBoolean("logging", true)
     fun setLoggingEnabled(c: Context, v: Boolean) = p(c).edit().putBoolean("logging", v).apply()
     // floating is remembered per orientation: landscape floats by default, portrait docks
