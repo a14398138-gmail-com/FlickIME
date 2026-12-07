@@ -92,6 +92,40 @@ class KeyboardView(context: Context, private val listener: Listener, private val
     private var arrowSlide = false
     private var arrowSliding = false
     private var arrowAnchorX = 0f
+    private val arrowSlider = CursorSlider(baseStepDp = 12f)
+    private val spaceSlider = CursorSlider(baseStepDp = 13f)
+    private var lastMoveTime = 0L
+
+    private var bsSliding = false
+    private var bsTickCount = 0
+    private val bsAccel = object : Runnable {
+        override fun run() {
+            if (!bsSliding || pressed?.action != Action.Backspace) return
+            val pullDp = (downX - curX) / dp
+            if (pullDp < 10f) {
+                repeat.postDelayed(this, 80)
+                return
+            }
+            val t = ((pullDp - 16f) / 140f).coerceIn(0f, 1f)
+            val delayMs = (62f - 44f * t).toLong().coerceIn(18L, 62L)
+            val burst = when {
+                pullDp >= 145f -> 3
+                pullDp >= 90f -> 2
+                else -> 1
+            }
+            repeat(burst) { listener.onAction(Action.Backspace) }
+            bsTickCount++
+            if (delayMs >= 40L || bsTickCount % 3 == 0) tick()
+            repeat.postDelayed(this, delayMs)
+        }
+    }
+
+    private fun emitHorizontalSteps(steps: Int) {
+        if (steps == 0) return
+        val act = if (steps > 0) Action.CursorRight else Action.CursorLeft
+        repeat(abs(steps)) { listener.onAction(act) }
+        tick()
+    }
     private val arrowHold = Runnable {
         val a = pressed?.action
         if ((a == Action.Left || a == Action.Right) && !gliding) {
@@ -146,9 +180,9 @@ class KeyboardView(context: Context, private val listener: Listener, private val
             cachedFloatScale == floatScale && cachedLand == land) return cachedRects
         val keys = layout.keys
         val rh = height / layout.rows.toFloat()
-        val edgePad = if (theme.glass && !layout.qwerty) 4f * dp else 0f
-        val mH = (if (layout.qwerty) 2.5f else if (theme.glass) 3.5f else 3f) * dp
-        val mV = (if (layout.glide) 2.5f else if (layout.qwerty) 3f else if (theme.glass) 4.2f else 3f) * dp
+        val edgePad = if (theme.glass && !layout.qwerty) 2f * dp else 0f
+        val mH = (if (layout.qwerty) 2.5f else 2.2f) * dp
+        val mV = (if (layout.glide) 2.5f else if (layout.qwerty) 3f else 2.6f) * dp
         val cw = contentWidth - 2 * edgePad; val cl = contentLeft + edgePad
         cachedRects = Array(keys.size) { i ->
             val k = keys[i]
@@ -163,9 +197,9 @@ class KeyboardView(context: Context, private val listener: Listener, private val
         val idx = layout.keys.indexOf(k)
         if (idx >= 0) return rects[idx]
         val rh = height / layout.rows.toFloat()
-        val edgePad = if (theme.glass && !layout.qwerty) 4f * dp else 0f
-        val mH = (if (layout.qwerty) 2.5f else if (theme.glass) 3.5f else 3f) * dp
-        val mV = (if (layout.glide) 2.5f else if (layout.qwerty) 3f else if (theme.glass) 4.2f else 3f) * dp
+        val edgePad = if (theme.glass && !layout.qwerty) 2f * dp else 0f
+        val mH = (if (layout.qwerty) 2.5f else 2.2f) * dp
+        val mV = (if (layout.glide) 2.5f else if (layout.qwerty) 3f else 2.6f) * dp
         val cw = contentWidth - 2 * edgePad; val cl = contentLeft + edgePad
         return RectF(cl + k.x * cw + mH, k.row * rh + mV, cl + (k.x + k.w) * cw - mH, (k.row + k.rowSpan) * rh - mV)
     }
@@ -398,7 +432,7 @@ class KeyboardView(context: Context, private val listener: Listener, private val
     private var shiftHoldUsed = false
     private var shiftBeforeHold = 0
 
-    private fun begin(x: Float, y: Float) {
+    private fun begin(x: Float, y: Float, timeMs: Long) {
         // touches in the gaps between keys go to the nearest key
         val keys = layout.keys
         val rects = ensureRects()
@@ -417,7 +451,11 @@ class KeyboardView(context: Context, private val listener: Listener, private val
         }
         pressed = hit
         downX = x; downY = y; curX = x; curY = y; dir = 0; gliding = false
+        lastMoveTime = timeMs
         spaceDrag = false; spaceAnchorX = x
+        arrowSlider.reset(); spaceSlider.reset()
+        bsSliding = false; bsTickCount = 0
+        repeat.removeCallbacks(bsAccel)
         trail.clear(); trail.add(GlideDecoder.P(x, y))
         performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
         val a = pressed?.action
@@ -438,9 +476,11 @@ class KeyboardView(context: Context, private val listener: Listener, private val
     /** The tracked finger lifted: type its key (or finish its glide / cursor slide). */
     private fun finish() {
         repeat.removeCallbacks(repeater)
+        repeat.removeCallbacks(bsAccel)
         repeat.removeCallbacks(shiftLock)
         repeat.removeCallbacks(longPress)
         repeat.removeCallbacks(arrowHold)
+        bsSliding = false
         val k = pressed
         pressed = null
         if (lpOpen) {
@@ -476,7 +516,7 @@ class KeyboardView(context: Context, private val listener: Listener, private val
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 activeId = e.getPointerId(0); shiftHoldId = -1
-                begin(e.x, e.y)
+                begin(e.x, e.y, e.eventTime)
             }
             MotionEvent.ACTION_POINTER_DOWN -> {
                 val i = e.actionIndex
@@ -491,12 +531,13 @@ class KeyboardView(context: Context, private val listener: Listener, private val
                     finish() // two-thumb typing: the first key is typed as the second lands
                 }
                 activeId = e.getPointerId(i)
-                begin(e.getX(i), e.getY(i))
+                begin(e.getX(i), e.getY(i), e.eventTime)
             }
             MotionEvent.ACTION_MOVE -> {
                 val idx = e.findPointerIndex(activeId)
                 if (idx < 0 || pressed == null) return true
                 val x = e.getX(idx); val y = e.getY(idx)
+                val evTime = e.eventTime
                 curX = x; curY = y
                 if (lpOpen) {
                     if (!lpMoved && (abs(x - lpX) > 8 * dp || abs(y - downY) > 12 * dp)) lpMoved = true
@@ -506,25 +547,51 @@ class KeyboardView(context: Context, private val listener: Listener, private val
                         val i = (row * lpCols + col).coerceIn(0, lpOptions.size - 1)
                         if (i != lpIndex) { lpIndex = i; tick(); redraw() }
                     }
+                    lastMoveTime = evTime
+                    return true
+                }
+                if (pressed?.action == Action.Backspace) {
+                    if (!bsSliding && downX - x >= 16 * dp) {
+                        bsSliding = true
+                        bsTickCount = 0
+                        repeat.removeCallbacks(repeater)
+                        listener.onAction(Action.Backspace)
+                        tick()
+                        repeat.postDelayed(bsAccel, 55)
+                    }
+                    lastMoveTime = evTime
                     return true
                 }
                 if (arrowSlide) {
-                    val step = 12 * dp
-                    if (!arrowSliding && abs(x - arrowAnchorX) >= step) { arrowSliding = true; repeat.removeCallbacks(repeater) }
-                    if (!arrowSliding) return true
-                    while (x - arrowAnchorX >= step) { listener.onAction(Action.CursorRight); arrowAnchorX += step; tick() }
-                    while (arrowAnchorX - x >= step) { listener.onAction(Action.CursorLeft); arrowAnchorX -= step; tick() }
+                    if (!arrowSliding && abs(x - arrowAnchorX) >= 10 * dp) {
+                        arrowSliding = true
+                        repeat.removeCallbacks(repeater)
+                        arrowSlider.reset(arrowAnchorX / dp, lastMoveTime)
+                        emitHorizontalSteps(arrowSlider.update(x / dp, evTime))
+                        lastMoveTime = evTime
+                        return true
+                    }
+                    if (arrowSliding) emitHorizontalSteps(arrowSlider.update(x / dp, evTime))
+                    lastMoveTime = evTime
                     return true
                 }
                 if (pressed?.action == Action.Space) {
-                    val step = if (layout.glide) keyWidth() * 0.6f else 14 * dp
-                    if (!spaceDrag && abs(x - downX) > step) { spaceDrag = true; spaceAnchorX = downX; listener.onCursorSlide(true) }
-                    if (spaceDrag) {
-                        while (x - spaceAnchorX >= step) { listener.onAction(Action.CursorRight); spaceAnchorX += step; tick() }
-                        while (spaceAnchorX - x >= step) { listener.onAction(Action.CursorLeft); spaceAnchorX -= step; tick() }
+                    val startThresh = 12 * dp
+                    if (!spaceDrag && abs(x - downX) >= startThresh) {
+                        spaceDrag = true
+                        listener.onCursorSlide(true)
+                        spaceSlider.reset(downX / dp, lastMoveTime)
+                        emitHorizontalSteps(spaceSlider.update(x / dp, evTime))
+                        lastMoveTime = evTime
+                        return true
                     }
+                    if (spaceDrag) {
+                        emitHorizontalSteps(spaceSlider.update(x / dp, evTime))
+                    }
+                    lastMoveTime = evTime
                     return true
                 }
+                lastMoveTime = evTime
                 val dx = x - downX; val dy = y - downY
                 val d2 = dx * dx + dy * dy
                 if (layout.glide) {
@@ -559,8 +626,8 @@ class KeyboardView(context: Context, private val listener: Listener, private val
             }
             MotionEvent.ACTION_CANCEL -> {
                 val wasSliding = spaceDrag || arrowSlide
-                repeat.removeCallbacks(repeater); repeat.removeCallbacks(shiftLock); repeat.removeCallbacks(longPress)
-                repeat.removeCallbacks(arrowHold); arrowSlide = false; arrowSliding = false; spaceDrag = false
+                repeat.removeCallbacks(repeater); repeat.removeCallbacks(bsAccel); repeat.removeCallbacks(shiftLock); repeat.removeCallbacks(longPress)
+                repeat.removeCallbacks(arrowHold); arrowSlide = false; arrowSliding = false; spaceDrag = false; bsSliding = false
                 if (wasSliding) listener.onCursorSlide(false)
                 lpOpen = false; pressed = null; gliding = false; trail.clear()
                 shiftHoldId = -1; activeId = -1; redraw()

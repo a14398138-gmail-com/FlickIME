@@ -159,8 +159,10 @@ class RomajiTest {
         assertTrue(Layouts.qwerty.glide)
         assertEquals(13, Layouts.qwerty.keys.count { it.row == 0 })
 
-        // Flick 12-key widened side columns (~20.5%) matching reference proportions
+        // Flick 12-key tightened row height (52dp) and widened side columns (~20.5%)
         assertEquals(4, Layouts.kana.rows)
+        assertEquals(52f, Layouts.kana.rowHeightDp, 1e-4f)
+        assertEquals(52f, Layouts.number.rowHeightDp, 1e-4f)
         val row0 = Layouts.kana.keys.filter { it.row == 0 }.sortedBy { it.x }
         assertEquals(5, row0.size)
         assertEquals(0.205f, row0.first().w, 1e-4f)

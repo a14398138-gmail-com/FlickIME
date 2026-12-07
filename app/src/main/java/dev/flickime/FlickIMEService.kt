@@ -547,6 +547,10 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         var stripAnchorY = Float.NaN
         var stripActive = false
         var stripSlid = false
+        var stripAxis = 0
+        var stripLastTime = 0L
+        val stripSliderX = CursorSlider(baseStepDp = 12f)
+        val stripSliderY = CursorSlider(baseStepDp = 24f, minGain = 0.75f, maxGain = 2.0f)
         val root = object : LinearLayout(this) {
             init { orientation = LinearLayout.VERTICAL }
             override fun dispatchDraw(canvas: android.graphics.Canvas) {
@@ -581,25 +585,53 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
             when (e.actionMasked) {
                 MotionEvent.ACTION_DOWN ->
                     if (!floating && v.paddingBottom > 0 && e.y >= v.height - v.paddingBottom) {
-                        stripAnchorX = e.x; stripAnchorY = e.y; stripActive = true; v.invalidate(); true
+                        stripAnchorX = e.x; stripAnchorY = e.y; stripLastTime = e.eventTime
+                        stripActive = true; stripSlid = false; stripAxis = 0
+                        stripSliderX.reset(e.x / dp, e.eventTime); stripSliderY.reset(e.y / dp, e.eventTime)
+                        v.invalidate(); true
                     } else false
                 MotionEvent.ACTION_MOVE -> if (!stripActive) false else {
-                    val stepX = 12 * dp; val stepY = 24 * dp
+                    val evTime = e.eventTime
                     val dx = e.x - stripAnchorX; val dy = e.y - stripAnchorY
-                    if (kotlin.math.abs(dx) >= stepX && kotlin.math.abs(dx) >= kotlin.math.abs(dy) * 0.7f) {
-                        if (!stripSlid) { stripSlid = true; onCursorSlide(true) }
-                        while (e.x - stripAnchorX >= stepX) { onAction(Action.CursorRight); stripAnchorX += stepX; v.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK) }
-                        while (stripAnchorX - e.x >= stepX) { onAction(Action.CursorLeft); stripAnchorX -= stepX; v.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK) }
-                        stripAnchorY = e.y
-                    } else if (kotlin.math.abs(dy) >= stepY && kotlin.math.abs(dy) > kotlin.math.abs(dx)) {
-                        while (e.y - stripAnchorY >= stepY) { onAction(Action.CursorDown); stripAnchorY += stepY; v.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK) }
-                        while (stripAnchorY - e.y >= stepY) { onAction(Action.CursorUp); stripAnchorY -= stepY; v.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK) }
-                        stripAnchorX = e.x
+                    if (stripAxis == 0) {
+                        if (kotlin.math.abs(dx) >= 10 * dp && kotlin.math.abs(dx) >= kotlin.math.abs(dy) * 0.7f) {
+                            stripAxis = 1; stripSlid = true; onCursorSlide(true)
+                            stripSliderX.reset(stripAnchorX / dp, stripLastTime)
+                        } else if (kotlin.math.abs(dy) >= 20 * dp && kotlin.math.abs(dy) > kotlin.math.abs(dx)) {
+                            stripAxis = 2
+                            stripSliderY.reset(stripAnchorY / dp, stripLastTime)
+                        }
+                    } else if (stripAxis == 1 && kotlin.math.abs(dy) >= 26 * dp && kotlin.math.abs(dy) > kotlin.math.abs(dx) * 1.4f) {
+                        stripAxis = 2; stripSliderY.reset(stripAnchorY / dp, stripLastTime)
+                    } else if (stripAxis == 2 && kotlin.math.abs(dx) >= 14 * dp && kotlin.math.abs(dx) > kotlin.math.abs(dy) * 1.2f) {
+                        stripAxis = 1; if (!stripSlid) { stripSlid = true; onCursorSlide(true) }
+                        stripSliderX.reset(stripAnchorX / dp, stripLastTime)
                     }
+                    when (stripAxis) {
+                        1 -> {
+                            val steps = stripSliderX.update(e.x / dp, evTime)
+                            if (steps != 0) {
+                                val act = if (steps > 0) Action.CursorRight else Action.CursorLeft
+                                repeat(kotlin.math.abs(steps)) { onAction(act) }
+                                v.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
+                                stripAnchorX = e.x; stripAnchorY = e.y
+                            }
+                        }
+                        2 -> {
+                            val steps = stripSliderY.update(e.y / dp, evTime)
+                            if (steps != 0) {
+                                val act = if (steps > 0) Action.CursorDown else Action.CursorUp
+                                repeat(kotlin.math.abs(steps)) { onAction(act) }
+                                v.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
+                                stripAnchorX = e.x; stripAnchorY = e.y
+                            }
+                        }
+                    }
+                    stripLastTime = evTime
                     true
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    val was = stripActive; stripActive = false; stripAnchorX = Float.NaN; stripAnchorY = Float.NaN
+                    val was = stripActive; stripActive = false; stripAxis = 0; stripAnchorX = Float.NaN; stripAnchorY = Float.NaN
                     if (stripSlid) { stripSlid = false; onCursorSlide(false) }
                     if (was) v.invalidate()
                     was

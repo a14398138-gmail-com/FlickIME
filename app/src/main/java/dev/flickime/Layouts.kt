@@ -76,7 +76,7 @@ object Layouts {
         k12(2, 0, "😊", Action.Emoji), flick(2, 1, "まみむめも"), flick(2, 2, "や「ゆ」よ"), flick(2, 3, "らりるれろ"), k12(2, 4, "␣", Action.Space),
         k12(3, 0, "123", Action.ToNumber), k12(3, 1, "🌐", Action.Globe, accent = true), flick(3, 2, "わをんー"),
         k12(3, 3, "、。?!", flicks = listOf("、", "。", "？", "！", "…")), k12(3, 4, "⏎", Action.Enter, primary = true),
-    ), rows = 4, rowHeightDp = 58f)
+    ), rows = 4, rowHeightDp = 52f)
 
     /** Half-width digits with a few number-related symbols on flicks. */
     val number = KeyLayout(listOf(
@@ -90,7 +90,7 @@ object Layouts {
         k12(3, 0, "あ", Action.Mode), k12(3, 1, "🌐", Action.ToAlpha, accent = true),
         // the parentheses moved here from the key 🌐 took: flick right / down
         k12(3, 2, "0", flicks = listOf("0", "~", "…", "(", ")")), k12(3, 3, ".", flicks = listOf(".", ",", "-", "/")),
-    ), rows = 4, rowHeightDp = 58f)
+    ), rows = 4, rowHeightDp = 52f)
 
     /**
      * Long-press choices. First item = Gboard's corner symbol ("Touch & hold keys for symbols" with the
