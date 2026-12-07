@@ -109,6 +109,8 @@ object Prefs {
     fun setZenzEnabled(c: Context, v: Boolean) = p(c).edit().putBoolean("zenz", v).apply()
     fun liveConversion(c: Context) = p(c).getBoolean("live_conversion", false)
     fun setLiveConversion(c: Context, v: Boolean) = p(c).edit().putBoolean("live_conversion", v).apply()
+    fun romajiInput(c: Context) = p(c).getBoolean("romaji_input", false)
+    fun setRomajiInput(c: Context, v: Boolean) = p(c).edit().putBoolean("romaji_input", v).apply()
     const val DEFAULT_FLICK_DP = 22
     fun flickThresholdDp(c: Context) = p(c).getInt("flick_dp", DEFAULT_FLICK_DP)
     fun setFlickThresholdDp(c: Context, v: Int) = p(c).edit().putInt("flick_dp", v).apply()

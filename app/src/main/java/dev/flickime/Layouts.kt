@@ -46,13 +46,13 @@ class KeyDef(
     val letter: Char? get() = if (action == Action.Input && label.length == 1 && label[0] in 'a'..'z') label[0] else null
 }
 
-class KeyLayout(val keys: List<KeyDef>, val rows: Int, val rowHeightDp: Float, val glide: Boolean = false)
+class KeyLayout(val keys: List<KeyDef>, val rows: Int, val rowHeightDp: Float, val glide: Boolean = false, val qwerty: Boolean = false)
 
 enum class Mode { KANA, ALPHA, NUMBER }
 
 object Layouts {
     // 12-key geometry: side columns + three middle columns
-    private const val SIDE = 0.16f
+    private const val SIDE = 0.205f
     private const val MID = (1f - 2 * SIDE) / 3f
     private fun cx(col: Int) = when (col) { 0 -> 0f; 4 -> 1f - SIDE; else -> SIDE + (col - 1) * MID }
     private fun cw(col: Int) = if (col == 0 || col == 4) SIDE else MID
@@ -146,10 +146,41 @@ object Layouts {
         keys.add(KeyDef(1.5f * u, 1.5f * u, 4, "🌐", Action.Globe, accent = true))
         keys.add(KeyDef(3f * u, 7f * u, 4, "English", Action.Space))
         keys.add(KeyDef(10f * u, 3f * u, 4, "⏎", Action.Enter, primary = true))
-        KeyLayout(keys, rows = 5, rowHeightDp = 48f, glide = true)
+        KeyLayout(keys, rows = 5, rowHeightDp = 48f, glide = true, qwerty = true)
     }
 
-    fun of(mode: Mode) = when (mode) { Mode.KANA -> kana; Mode.ALPHA -> qwerty; Mode.NUMBER -> number }
+    /** 10-column Japanese Romaji layout (Plan B, 4 rows without number row; digits via long-press on q-p). */
+    val romaji: KeyLayout = run {
+        val u = 1f / 10f
+        val keys = ArrayList<KeyDef>()
+        "qwertyuiop".forEachIndexed { i, ch ->
+            val digit = ((i + 1) % 10).toString()
+            keys.add(KeyDef(i * u, u, 0, ch.toString(), longPress = listOf(digit)))
+        }
+        val midW = 0.95f * u
+        "asdfghjkl".forEachIndexed { i, ch ->
+            keys.add(KeyDef(i * midW, midW, 1, ch.toString()))
+        }
+        keys.add(KeyDef(8.55f * u, 1.45f * u, 1, "⌫", Action.Backspace, accent = true))
+        keys.add(KeyDef(0f, u, 2, "123", Action.ToNumber, accent = true))
+        "zxcvbnm".forEachIndexed { i, ch ->
+            keys.add(KeyDef((1 + i) * u, u, 2, ch.toString()))
+        }
+        keys.add(KeyDef(8f * u, u, 2, "、", longPress = listOf("！", "・", "「", "」", "（", "）")))
+        keys.add(KeyDef(9f * u, u, 2, "。", longPress = listOf("？", "！", "…", "〜", "．")))
+        keys.add(KeyDef(0f, 1.1f * u, 3, "😊", Action.Emoji, accent = true))
+        keys.add(KeyDef(1.1f * u, 1.1f * u, 3, "🌐", Action.Globe, accent = true))
+        keys.add(KeyDef(2.2f * u, 1.1f * u, 3, "ー", longPress = listOf("〜", "-", "・", "「", "」")))
+        keys.add(KeyDef(3.3f * u, 4.7f * u, 3, "日本語", Action.Space))
+        keys.add(KeyDef(8f * u, 2f * u, 3, "⏎", Action.Enter, primary = true))
+        KeyLayout(keys, rows = 4, rowHeightDp = 58f, glide = false, qwerty = true)
+    }
+
+    fun of(mode: Mode, romaji: Boolean = false) = when (mode) {
+        Mode.KANA -> if (romaji) this.romaji else kana
+        Mode.ALPHA -> qwerty
+        Mode.NUMBER -> number
+    }
 
     private val dakutenCycles = dev.flickime.engine.Kana.KEY_CYCLES
     private val dakutenNext: Map<Char, Char> = buildMap {

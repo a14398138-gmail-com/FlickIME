@@ -28,6 +28,7 @@ import dev.flickime.engine.CorrectionTracker
 import dev.flickime.engine.Dictionary
 import dev.flickime.engine.GlideDecoder
 import dev.flickime.engine.LanguageModel
+import dev.flickime.engine.Romaji
 import dev.flickime.engine.UserHistory
 import dev.flickime.engine.Kana
 import org.json.JSONObject
@@ -53,6 +54,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
     private var expanded = false
 
     private var mode = Mode.KANA
+    private var romajiMode = false
     private val reading = StringBuilder()
     private var candidates: List<Candidate> = emptyList()
     private var selected = -1
@@ -532,6 +534,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
     private fun buildKeyboard(): LinearLayout {
         theme = Theme.of(this)
         themeKey = Prefs.themeKey(this)
+        romajiMode = Prefs.romajiInput(this)
         barViews.clear()
         // the empty strip below the keys (over the navigation bar): sliding along it moves the cursor
         // paints are reused every frame so dispatchDraw below never allocates
@@ -555,20 +558,20 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
                     stripChevronPaint.color = col
                     val cx = width / 2f
                     // upper-middle of the strip: clears the system gesture pill and is centered on what is left
-                    val cy = height - paddingBottom * 0.58f
-                    val bw = 12f * dp; val bh = 1.25f * dp
+                    val cy = height - paddingBottom * 0.62f
+                    val bw = 36f * dp; val bh = 1.6f * dp
                     canvas.drawRoundRect(cx - bw, cy - bh, cx + bw, cy + bh, bh, bh, stripBarPaint)
                     // ‹ › : slide left / right
-                    canvas.drawLine(cx - 21.5f * dp, cy - 3.2f * dp, cx - 24.5f * dp, cy, stripChevronPaint)
-                    canvas.drawLine(cx - 24.5f * dp, cy, cx - 21.5f * dp, cy + 3.2f * dp, stripChevronPaint)
-                    canvas.drawLine(cx + 21.5f * dp, cy - 3.2f * dp, cx + 24.5f * dp, cy, stripChevronPaint)
-                    canvas.drawLine(cx + 24.5f * dp, cy, cx + 21.5f * dp, cy + 3.2f * dp, stripChevronPaint)
+                    canvas.drawLine(cx - 46.0f * dp, cy - 3.6f * dp, cx - 50.0f * dp, cy, stripChevronPaint)
+                    canvas.drawLine(cx - 50.0f * dp, cy, cx - 46.0f * dp, cy + 3.6f * dp, stripChevronPaint)
+                    canvas.drawLine(cx + 46.0f * dp, cy - 3.6f * dp, cx + 50.0f * dp, cy, stripChevronPaint)
+                    canvas.drawLine(cx + 50.0f * dp, cy, cx + 46.0f * dp, cy + 3.6f * dp, stripChevronPaint)
                     if (paddingBottom >= 24 * dp) {
                         // ⌃ ⌄ : slide up / down (only when the strip is tall enough to tell them apart)
-                        canvas.drawLine(cx - 3.0f * dp, cy - 5.0f * dp, cx, cy - 7.2f * dp, stripChevronPaint)
-                        canvas.drawLine(cx, cy - 7.2f * dp, cx + 3.0f * dp, cy - 5.0f * dp, stripChevronPaint)
-                        canvas.drawLine(cx - 3.0f * dp, cy + 5.0f * dp, cx, cy + 7.2f * dp, stripChevronPaint)
-                        canvas.drawLine(cx, cy + 7.2f * dp, cx + 3.0f * dp, cy + 5.0f * dp, stripChevronPaint)
+                        canvas.drawLine(cx - 3.6f * dp, cy - 6.0f * dp, cx, cy - 8.5f * dp, stripChevronPaint)
+                        canvas.drawLine(cx, cy - 8.5f * dp, cx + 3.6f * dp, cy - 6.0f * dp, stripChevronPaint)
+                        canvas.drawLine(cx - 3.6f * dp, cy + 6.0f * dp, cx, cy + 8.5f * dp, stripChevronPaint)
+                        canvas.drawLine(cx, cy + 8.5f * dp, cx + 3.6f * dp, cy + 6.0f * dp, stripChevronPaint)
                     }
                 }
             }
@@ -745,7 +748,9 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         // waiting for the insets (they come a few frames after the window shows)
         if (!floating) {
             val known = navInset.takeIf { it > 0 } ?: Prefs.navInset(this, landscape).takeIf { it >= 0 } ?: systemNavBarHeight()
-            if (known > 0) { navInset = known; root.setPadding(0, 0, 0, known) }
+            if (known > 0) navInset = known
+            val pad = bottomStripPx(known.coerceAtLeast(0))
+            if (pad > 0) root.setPadding(0, 0, 0, pad)
         }
         root.requestApplyInsets()
         applyMode()
@@ -919,6 +924,14 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
     /** Last non-zero navigation bar height: some show-ups report 0 insets for a moment (the keyboard then sat a row too low). */
     private var navInset = 0
 
+    /** Bottom cursor-slide strip height: always taller than the bare nav inset so sliding is easy to grab. */
+    private fun bottomStripPx(baseNavPx: Int): Int {
+        if (floating) return 0
+        val extra = ((if (landscape) 8f else 14f) * dp).toInt()
+        val minH = ((if (landscape) 26f else 48f) * dp).toInt()
+        return maxOf(baseNavPx + extra, minH)
+    }
+
     private fun applyNavInset(insets: android.view.WindowInsets?) {
         val v = inputRoot ?: return
         val bottom = when {
@@ -930,7 +943,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
             else -> @Suppress("DEPRECATION") insets.systemWindowInsetBottom
         }
         if (bottom > 0 && bottom != navInset) { navInset = bottom; Prefs.setNavInset(this, landscape, bottom) }
-        val pad = if (floating) 0 else if (bottom > 0) bottom else navInset
+        val pad = bottomStripPx(if (bottom > 0) bottom else navInset)
         if (v.paddingBottom != pad) v.setPadding(0, 0, 0, pad)
     }
 
@@ -971,6 +984,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         rainbow = Prefs.rainbowComposing(this)
         showExpandButton = Prefs.expandButton(this)
         liveMode = Prefs.liveConversion(this)
+        romajiMode = Prefs.romajiInput(this)
         cursorSliding = false
         liveHoldKana = false
         super.onStartInputView(info, restarting)
@@ -1037,7 +1051,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
     }
 
     private fun applyMode() {
-        keyboard.layout = Layouts.of(mode)
+        keyboard.layout = Layouts.of(mode, romajiMode)
         if (mode != Mode.ALPHA) english.clearSuggestions()
     }
 
@@ -1064,9 +1078,17 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         if (reading.isEmpty()) captureContext()
         // typed where the cursor is inside the composition (the user tapped into it)
         val at = caret
-        reading.insert(at, text)
-        if (missedMa.isNotEmpty()) setMissedMa(missedMa.map { if (it >= at) it + text.length else it }.toSet())
-        cur = if (cur >= 0 && at + text.length < reading.length) at + text.length else -1
+        if (romajiMode) {
+            val beforeLen = reading.length
+            val newAt = Romaji.feed(reading, at, text)
+            val delta = reading.length - beforeLen
+            if (missedMa.isNotEmpty()) setMissedMa(missedMa.map { if (it >= at) (it + delta).coerceAtLeast(0) else it }.toSet())
+            cur = if (cur >= 0 && newAt < reading.length) newAt else -1
+        } else {
+            reading.insert(at, text)
+            if (missedMa.isNotEmpty()) setMissedMa(missedMa.map { if (it >= at) it + text.length else it }.toSet())
+            cur = if (cur >= 0 && at + text.length < reading.length) at + text.length else -1
+        }
         liveHoldKana = false
         refresh()
     }
@@ -1115,14 +1137,23 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
                 else -> { learner.trackCorrection(); sendKey(KeyEvent.KEYCODE_DEL) }
             }
             Action.Space -> when {
-                reading.isNotEmpty() && candidates.isNotEmpty() -> {
-                    val alreadyLiveTop = liveMode && !liveHoldKana && !cursorSliding && selected < 0 &&
-                        candidates.size > 1 && liveCandidate != null &&
-                        candidates[0].surface == liveCandidate!!.surface && candidates[0].consumed == liveCandidate!!.consumed
-                    selected = if (alreadyLiveTop) 1 else (selected + 1) % candidates.size
-                    showComposing(); renderCandidates()
+                reading.isNotEmpty() -> {
+                    if (romajiMode && selected < 0 && Romaji.finalizeTrailingN(reading)) {
+                        if (candidates.isNotEmpty() && candidates.all { it.consumed <= reading.length }) {
+                            selected = 0
+                            showComposing()
+                            renderCandidates()
+                        } else {
+                            refresh()
+                        }
+                    } else if (candidates.isNotEmpty()) {
+                        val alreadyLiveTop = liveMode && !liveHoldKana && !cursorSliding && selected < 0 &&
+                            candidates.size > 1 && liveCandidate != null &&
+                            candidates[0].surface == liveCandidate!!.surface && candidates[0].consumed == liveCandidate!!.consumed
+                        selected = if (alreadyLiveTop) 1 else (selected + 1) % candidates.size
+                        showComposing(); renderCandidates()
+                    }
                 }
-                reading.isNotEmpty() -> Unit
                 else -> { ic.commitText(" ", 1); learner.corrections.typed(" ") }
             }
             Action.Enter -> when {
@@ -1528,6 +1559,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
     }
 
     private fun moveBoundary(delta: Int) {
+        if (romajiMode) Romaji.finalizeTrailingN(reading)
         val n = reading.length
         // like Gboard: before converting, the whole reading is one segment and ◀ shrinks it from the end;
         // while converting (space pressed), start from where the converter put the first boundary
@@ -1558,6 +1590,79 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         val sl = segLen
         val ctx = if (privateField) "" else compositionContext
         val useZenz = Prefs.zenzEnabled(this)
+        val pendLen = if (romajiMode && sl == 0) Romaji.trailingAsciiLen(r) else 0
+        if (pendLen > 0) {
+            val head = r.substring(0, r.length - pendLen)
+            val pend = r.substring(r.length - pendLen)
+            if (head.isEmpty()) {
+                clearLive()
+                showComposing()
+                candidates = if (pend == "n") listOf(Candidate("ん", 1, Candidate.Kind.KANA), Candidate("ン", 1, Candidate.Kind.KANA)) else emptyList()
+                candidatesEngine = "ngram"
+                renderCandidates()
+                return
+            }
+            val candQuery = if (pend == "n") head + "ん" else head
+            if (!liveMode) {
+                showComposing()
+                worker.execute {
+                    if (my != seq) return@execute
+                    var engine = "ngram"
+                    val cands = runCatching {
+                        val conv = Engine.get(applicationContext)
+                        if (conv.zenzRanked(candQuery, ctx)) engine = "zenz"
+                        conv.candidates(candQuery, ctx)
+                            .filter { it.kind != Candidate.Kind.SYMBOL || !isEmojiLike(it.surface) || drawable(it.surface) }
+                    }.getOrElse {
+                        engine = "fallback"
+                        listOf(Candidate(candQuery, candQuery.length, Candidate.Kind.KANA), Candidate(Kana.toKatakana(candQuery), candQuery.length, Candidate.Kind.KANA))
+                    }
+                    main.post {
+                        if (my == seq) { candidates = cands; candidatesEngine = engine; renderCandidates() }
+                    }
+                }
+                return
+            }
+            val prevLive = if (liveReading == head && liveSegLen == 0) liveCandidate else null
+            if (pend != "n" && prevLive != null) {
+                showComposing()
+                return
+            }
+            val eagerComposing = cursorSliding || liveHoldKana || liveCandidate == null ||
+                (cur < 0 && r.startsWith(liveReading) && r.length > liveReading.length)
+            if (eagerComposing) showComposing()
+            worker.execute {
+                if (my != seq) return@execute
+                var engine = "ngram"
+                var liveCand = prevLive
+                val cands = runCatching {
+                    val conv = Engine.get(applicationContext)
+                    if (conv.zenzRanked(candQuery, ctx)) engine = "zenz"
+                    val filtered = conv.candidates(candQuery, ctx)
+                        .filter { it.kind != Candidate.Kind.SYMBOL || !isEmojiLike(it.surface) || drawable(it.surface) }
+                    if (liveCand == null) {
+                        liveCand = Converter.pickLiveCandidate(conv.candidates(head, ctx), head.length)
+                    }
+                    filtered
+                }.getOrElse {
+                    engine = "fallback"
+                    if (liveCand == null) liveCand = Candidate(head, head.length, Candidate.Kind.KANA)
+                    listOf(Candidate(candQuery, candQuery.length, Candidate.Kind.KANA), Candidate(Kana.toKatakana(candQuery), candQuery.length, Candidate.Kind.KANA))
+                }
+                main.post {
+                    if (my != seq) return@post
+                    candidates = cands
+                    candidatesEngine = engine
+                    liveReading = head
+                    liveCandidate = liveCand
+                    liveSplitLeft = -1
+                    liveSegLen = 0
+                    if (!cursorSliding && !liveHoldKana) showComposing()
+                    renderCandidates()
+                }
+            }
+            return
+        }
         if (!liveMode) {
             showComposing()
             worker.execute {
@@ -1701,6 +1806,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
     }
 
     private fun commitCurrent() {
+        if (romajiMode) Romaji.finalizeTrailingN(reading)
         if (liveMode && !liveHoldKana) commitLive() else commitKana()
     }
 
@@ -1710,6 +1816,20 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         val sl = segLen
         // Freeze whatever is currently shown so a racing background zenz pass never alters the commit on Enter.
         bumpSeq()
+        val pendLen = if (romajiMode && sl == 0) Romaji.trailingAsciiLen(r) else 0
+        if (pendLen > 0) {
+            val head = r.substring(0, r.length - pendLen)
+            val pend = r.substring(r.length - pendLen)
+            if (head.isEmpty()) { commitKana(); return }
+            val conv = Engine.converter
+            val ctx = if (privateField) "" else compositionContext
+            val headCand = if (liveCandidate != null && liveReading == head && liveSegLen == 0) liveCandidate
+            else if (conv == null) null
+            else runCatching { Converter.pickLiveCandidate(conv.candidates(head, ctx), head.length) }.getOrNull()
+            val headSurf = headCand?.surface ?: head
+            commit(Candidate(headSurf + pend, r.length, headCand?.kind ?: Candidate.Kind.WORD), rank = 0)
+            return
+        }
         val live = liveCandidate
         if (live != null && liveReading == r && liveSegLen == sl) {
             val rank = candidates.indexOf(live).let { if (it >= 0) it else 0 }
@@ -1734,6 +1854,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         if (english.glideMode) { english.replaceGlide(i); return }
         if (english.typeSuggest) { english.acceptSuggestion(i); return }
         val c = candidates.getOrNull(i) ?: return
+        if (romajiMode && c.consumed == reading.length) Romaji.finalizeTrailingN(reading)
         commit(c, rank = i)
     }
 

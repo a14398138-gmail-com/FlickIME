@@ -32,6 +32,7 @@ class KeyboardView(context: Context, private val listener: Listener, private val
     private val textColor = theme.text
     private val primaryColor = theme.primary
     private val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = textColor; textAlign = Paint.Align.CENTER }
+    private val hintPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.RIGHT }
     private val trailPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = primaryColor; alpha = 170; style = Paint.Style.STROKE; strokeWidth = 6 * dp
         strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND
@@ -113,11 +114,11 @@ class KeyboardView(context: Context, private val listener: Listener, private val
         set(v) { field = v; requestLayout(); invalidate() }
 
     /** Rows are lower in landscape so the app keeps most of the screen. */
-    private val rowScale get() = if (floatScale > 0f) floatScale else if (landscape) (if (layout.glide) 0.78f else 0.7f) else 1f
+    private val rowScale get() = if (floatScale > 0f) floatScale else if (landscape) (if (layout.qwerty) 0.78f else 0.7f) else 1f
     private val labelScale get() = if (floatScale > 0f) floatScale.coerceIn(0.7f, 1.15f) else 1f
 
     /** In landscape the 12-key pads are kept to a thumb-friendly width, centred. */
-    private val contentWidth get() = if (landscape && !layout.glide && floatScale == 0f) minOf(width.toFloat(), 460 * dp) else width.toFloat()
+    private val contentWidth get() = if (landscape && !layout.qwerty && floatScale == 0f) minOf(width.toFloat(), 460 * dp) else width.toFloat()
     private val contentLeft get() = (width - contentWidth) / 2
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
@@ -145,9 +146,9 @@ class KeyboardView(context: Context, private val listener: Listener, private val
             cachedFloatScale == floatScale && cachedLand == land) return cachedRects
         val keys = layout.keys
         val rh = height / layout.rows.toFloat()
-        val edgePad = if (theme.glass && !layout.glide) 4f * dp else 0f
-        val mH = (if (layout.glide) 2.5f else if (theme.glass) 3.5f else 3f) * dp
-        val mV = (if (layout.glide) 2.5f else if (theme.glass) 4.2f else 3f) * dp
+        val edgePad = if (theme.glass && !layout.qwerty) 4f * dp else 0f
+        val mH = (if (layout.qwerty) 2.5f else if (theme.glass) 3.5f else 3f) * dp
+        val mV = (if (layout.glide) 2.5f else if (layout.qwerty) 3f else if (theme.glass) 4.2f else 3f) * dp
         val cw = contentWidth - 2 * edgePad; val cl = contentLeft + edgePad
         cachedRects = Array(keys.size) { i ->
             val k = keys[i]
@@ -162,9 +163,9 @@ class KeyboardView(context: Context, private val listener: Listener, private val
         val idx = layout.keys.indexOf(k)
         if (idx >= 0) return rects[idx]
         val rh = height / layout.rows.toFloat()
-        val edgePad = if (theme.glass && !layout.glide) 4f * dp else 0f
-        val mH = (if (layout.glide) 2.5f else if (theme.glass) 3.5f else 3f) * dp
-        val mV = (if (layout.glide) 2.5f else if (theme.glass) 4.2f else 3f) * dp
+        val edgePad = if (theme.glass && !layout.qwerty) 4f * dp else 0f
+        val mH = (if (layout.qwerty) 2.5f else if (theme.glass) 3.5f else 3f) * dp
+        val mV = (if (layout.glide) 2.5f else if (layout.qwerty) 3f else if (theme.glass) 4.2f else 3f) * dp
         val cw = contentWidth - 2 * edgePad; val cl = contentLeft + edgePad
         return RectF(cl + k.x * cw + mH, k.row * rh + mV, cl + (k.x + k.w) * cw - mH, (k.row + k.rowSpan) * rh - mV)
     }
@@ -221,6 +222,12 @@ class KeyboardView(context: Context, private val listener: Listener, private val
                 LineIcons.draw(canvas, icon, r.centerX(), r.centerY(), (if (layout.glide) 21f else 23f) * dp * labelScale, labelPaint)
             } else {
                 canvas.drawText(label, r.centerX(), r.centerY() + labelPaint.textSize / 3, labelPaint)
+            }
+            if (layout === Layouts.romaji && !k.longPress.isNullOrEmpty()) {
+                hintPaint.color = textColor
+                hintPaint.alpha = 135
+                hintPaint.textSize = 10f * dp * labelScale
+                canvas.drawText(k.longPress[0], r.right - 5f * dp, r.top + 12f * dp * labelScale, hintPaint)
             }
         }
         pressed?.let { k ->

@@ -130,6 +130,12 @@ class SettingsActivity : Activity() {
                 override fun onStopTrackingTouch(sb: android.widget.SeekBar) {}
             })
         })
+        col.addView(Switch(this).apply {
+            text = "ローマ字入力（10列キーボード）"
+            isChecked = Prefs.romajiInput(this@SettingsActivity)
+            setOnCheckedChangeListener { _, v -> Prefs.setRomajiInput(this@SettingsActivity, v) }
+        })
+        col.addView(text("日本語キーボードを10列のローマ字配列に切り替えます（英字キーボードはそのまま）。q〜pの長押しで数字を入力できます。", 13f))
         col.addView(EditText(this).apply { hint = "ここで試し打ち" })
 
         col.addView(text("変換", 20f))
