@@ -31,6 +31,48 @@ class GlideDecoderTest {
         return out
     }
 
+    /** Simulated finger path through the word's keys with rounded corners, like a real gesture. */
+    private fun roundedPath(word: String, rnd: Random, cut: Float = 0.35f): List<GlideDecoder.P> {
+        val pts = word.map { centers.getValue(it) }
+        if (pts.size == 1) return pts
+        val out = ArrayList<GlideDecoder.P>()
+        fun emit(a: GlideDecoder.P, b: GlideDecoder.P) {
+            for (s in 0 until 8) {
+                val t = s / 8f
+                out.add(GlideDecoder.P(a.x + (b.x - a.x) * t + rnd.nextFloat() * 12 - 6,
+                    a.y + (b.y - a.y) * t + rnd.nextFloat() * 12 - 6))
+            }
+        }
+        var cursor = pts[0]
+        for (i in 1 until pts.size - 1) {
+            val v = pts[i]
+            val entry = GlideDecoder.P(v.x + (pts[i - 1].x - v.x) * cut, v.y + (pts[i - 1].y - v.y) * cut)
+            val exit = GlideDecoder.P(v.x + (pts[i + 1].x - v.x) * cut, v.y + (pts[i + 1].y - v.y) * cut)
+            emit(cursor, entry)
+            for (s in 1..6) {
+                val t = s / 6f; val u = 1 - t
+                out.add(GlideDecoder.P(u * u * entry.x + 2 * u * t * v.x + t * t * exit.x,
+                    u * u * entry.y + 2 * u * t * v.y + t * t * exit.y))
+            }
+            cursor = exit
+        }
+        emit(cursor, pts.last())
+        out.add(pts.last())
+        return out
+    }
+
+    @Test fun roundedCornersDecode() {
+        val rnd = Random(11)
+        val test = listOf("hello", "thanks", "question", "language", "keyboard", "morning")
+        var top3 = 0
+        for (w in test) {
+            val res = decoder.decode(roundedPath(w, rnd), centers, keyW)
+            println("rounded $w -> ${res.take(3)}")
+            if (w in res.take(3)) top3++
+        }
+        assertTrue("$top3/${test.size}", top3 >= test.size - 1)
+    }
+
     /** Tall keys like on a phone; the finger lifts off half a row low. */
     @Test fun tallKeysAndSloppyEnd() {
         val kw = width / 13f; val kh = kw * 1.6f

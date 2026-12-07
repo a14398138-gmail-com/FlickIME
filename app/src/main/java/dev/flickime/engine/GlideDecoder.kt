@@ -248,15 +248,16 @@ class GlideDecoder(words: List<String>) {
         val invNKeyW = invN * invKeyW
         val missThresh = keyWidth * 0.7f
         val missThreshSq = missThresh * missThresh
-        val minIdealLen = userLen * 0.45f - keyWidth
-        val maxIdealLen = userLen * 1.8f + keyWidth
+        val minIdealLen = userLen * LEN_MIN - keyWidth
+        val maxIdealLen = userLen * LEN_MAX + keyWidth
         val radius = keyWidth * (if (strict) 1.3f else 2.2f)
         val starts = CharArray(4)
         val ends = CharArray(4)
         val nStarts = nearInto(startX, startY, keys, kx, ky, nKeys, radius, starts)
         val nEnds = nearInto(endX, endY, keys, kx, ky, nKeys, radius, ends)
 
-        val locW = LOC_W; val shapeW = SHAPE_W; val missW = MISS_W; val freqW = FREQ_W
+        val locW = LOC_W; val shapeW = SHAPE_W; val missW = MISS_W; val freqW = FREQ_W; val anchorW = ANCHOR_W
+        val cornerCut = CORNER_CUT
         val canPrune = locW >= 0f && shapeW >= 0f && missW >= 0f
         val invLocScale = if (locW > 0f) 1f / (locW * invNKeyW) else Float.POSITIVE_INFINITY
         val invShapeScale = if (shapeW > 0f) 1f / (shapeW * invN) else Float.POSITIVE_INFINITY
@@ -268,6 +269,9 @@ class GlideDecoder(words: List<String>) {
         var idealX = FloatArray(32)
         var idealY = FloatArray(32)
         var idealSeg = FloatArray(32)
+        var denseX = FloatArray(64)
+        var denseY = FloatArray(64)
+        var denseSeg = FloatArray(64)
         val rx = FloatArray(n)
         val ry = FloatArray(n)
 
@@ -297,7 +301,21 @@ class GlideDecoder(words: List<String>) {
                         val p = prevPairs[w] ?: 0
                         if (p > 0) pers += personalPairW * ln(1f + p)
                     }
-                    val baseCost = freq - pers
+                    var anchor = 0f
+                    if (anchorW > 0f) {
+                        val si = s.code - 'a'.code
+                        val ei = e.code - 'a'.code
+                        if (si in 0..25 && hasKey[si]) {
+                            val dx = startX - cx[si]; val dy = startY - cy[si]
+                            anchor += sqrt(dx * dx + dy * dy)
+                        }
+                        if (ei in 0..25 && hasKey[ei]) {
+                            val dx = endX - cx[ei]; val dy = endY - cy[ei]
+                            anchor += sqrt(dx * dx + dy * dy)
+                        }
+                        anchor *= anchorW * invKeyW
+                    }
+                    val baseCost = freq - pers + anchor
                     val pruning = canPrune && topCount == cap
                     val cutoff = if (pruning) topS[cap - 1] else Float.POSITIVE_INFINITY
                     if (pruning && baseCost >= cutoff) continue
@@ -307,6 +325,12 @@ class GlideDecoder(words: List<String>) {
                         idealX = FloatArray(wLen)
                         idealY = FloatArray(wLen)
                         idealSeg = FloatArray(wLen)
+                    }
+                    val denseCap = wLen * 8 + 8
+                    if (denseCap > denseX.size) {
+                        denseX = FloatArray(denseCap)
+                        denseY = FloatArray(denseCap)
+                        denseSeg = FloatArray(denseCap)
                     }
                     var im = 0
                     var prevCh = '\u0000'
@@ -342,44 +366,53 @@ class GlideDecoder(words: List<String>) {
                     if (!ok || im < 2) continue
                     if (strict && (idealLen > maxIdealLen || idealLen < minIdealLen)) continue
 
-                    // Resample ideal polyline into (rx, ry), simultaneously computing location distance & bounding box
+                    // Build the ideal polyline (human gestures round corners), resample it into (rx, ry),
+                    // then measure the location distance and the bounding box used by the shape channel.
                     val maxDRaw = if (pruning && locW > 0f) (cutoff - baseCost) * invLocScale + 1e-3f else Float.POSITIVE_INFINITY
-                    val total = idealSeg[im - 1]
+                    var dm = 0
+                    if (cornerCut > 0f && im > 2) {
+                        denseX[0] = idealX[0]; denseY[0] = idealY[0]; denseSeg[0] = 0f; dm = 1
+                        var j = 1
+                        while (j < im - 1) {
+                            val vx = idealX[j]; val vy = idealY[j]
+                            val ex = vx + (idealX[j - 1] - vx) * cornerCut
+                            val ey = vy + (idealY[j - 1] - vy) * cornerCut
+                            val aDx = ex - denseX[dm - 1]; val aDy = ey - denseY[dm - 1]
+                            denseSeg[dm] = denseSeg[dm - 1] + sqrt(aDx * aDx + aDy * aDy)
+                            denseX[dm] = ex; denseY[dm] = ey; dm++
+                            val xx = vx + (idealX[j + 1] - vx) * cornerCut
+                            val yy = vy + (idealY[j + 1] - vy) * cornerCut
+                            for (t in 1..6) {
+                                val tt = t / 6f; val it = 1f - tt
+                                val bx = it * it * ex + 2f * it * tt * vx + tt * tt * xx
+                                val by = it * it * ey + 2f * it * tt * vy + tt * tt * yy
+                                val bDx = bx - denseX[dm - 1]; val bDy = by - denseY[dm - 1]
+                                denseSeg[dm] = denseSeg[dm - 1] + sqrt(bDx * bDx + bDy * bDy)
+                                denseX[dm] = bx; denseY[dm] = by; dm++
+                            }
+                            j++
+                        }
+                        val lDx = idealX[im - 1] - denseX[dm - 1]; val lDy = idealY[im - 1] - denseY[dm - 1]
+                        denseSeg[dm] = denseSeg[dm - 1] + sqrt(lDx * lDx + lDy * lDy)
+                        denseX[dm] = idealX[im - 1]; denseY[dm] = idealY[im - 1]; dm++
+                    } else {
+                        for (k in 0 until im) { denseX[k] = idealX[k]; denseY[k] = idealY[k]; denseSeg[k] = idealSeg[k] }
+                        dm = im
+                    }
+                    resampleInto(denseX, denseY, denseSeg, dm, rx, ry, n)
                     var dRaw = 0f
                     var pruned = false
                     var minX = Float.MAX_VALUE; var minY = Float.MAX_VALUE
                     var maxX = -Float.MAX_VALUE; var maxY = -Float.MAX_VALUE
                     var sumX = 0f; var sumY = 0f
-                    if (total == 0f) {
-                        val x0 = idealX[0]; val y0 = idealY[0]
-                        minX = x0; maxX = x0; minY = y0; maxY = y0
-                        sumX = x0 * n; sumY = y0 * n
-                        for (k in 0 until n) {
-                            rx[k] = x0; ry[k] = y0
-                            val dx = x0 - ux[k]; val dy = y0 - uy[k]
-                            dRaw += sqrt(dx * dx + dy * dy)
-                            if (dRaw >= maxDRaw) { pruned = true; break }
-                        }
-                    } else {
-                        val invNm1 = 1f / (n - 1)
-                        var j = 1
-                        for (k in 0 until n) {
-                            val targetD = total * k * invNm1
-                            while (j < im - 1 && idealSeg[j] < targetD) j++
-                            val prevSeg = idealSeg[j - 1]
-                            val span = idealSeg[j] - prevSeg
-                            val t = if (span == 0f) 0f else (targetD - prevSeg) / span
-                            val x0 = idealX[j - 1]; val y0 = idealY[j - 1]
-                            val x = x0 + (idealX[j] - x0) * t
-                            val y = y0 + (idealY[j] - y0) * t
-                            rx[k] = x; ry[k] = y
-                            if (x < minX) minX = x; if (x > maxX) maxX = x
-                            if (y < minY) minY = y; if (y > maxY) maxY = y
-                            sumX += x; sumY += y
-                            val dx = x - ux[k]; val dy = y - uy[k]
-                            dRaw += sqrt(dx * dx + dy * dy)
-                            if (dRaw >= maxDRaw) { pruned = true; break }
-                        }
+                    for (k in 0 until n) {
+                        val x = rx[k]; val y = ry[k]
+                        if (x < minX) minX = x; if (x > maxX) maxX = x
+                        if (y < minY) minY = y; if (y > maxY) maxY = y
+                        sumX += x; sumY += y
+                        val dx = x - ux[k]; val dy = y - uy[k]
+                        dRaw += sqrt(dx * dx + dy * dy)
+                        if (dRaw >= maxDRaw) { pruned = true; break }
                     }
                     if (pruned) continue
                     val afterD = baseCost + locW * (dRaw * invNKeyW)
@@ -586,6 +619,10 @@ class GlideDecoder(words: List<String>) {
         var FREQ_W = 0.15f
         var PERSONAL_UNI = 0.25f
         var PERSONAL_PAIR = 0.15f
+        var ANCHOR_W = 0.6f
+        var LEN_MIN = 0.6f
+        var LEN_MAX = 1.5f
+        var CORNER_CUT = 0.35f
         // learning a finger offset did not help in simulation (the shape channel already absorbs it): off
         var BIAS_RATE = 0f
     }

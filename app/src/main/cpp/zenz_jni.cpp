@@ -69,8 +69,14 @@ DistStats dist_stats(const float *logits, int n_vocab) {
             best = i;
         }
     }
+    // expf (single precision, ~1 ulp) accumulated in double: same LSE to ~1e-7, much cheaper than exp(double)
     double sum = 0.0;
-    for (int i = 0; i < n_vocab; i++) sum += std::exp((double) (logits[i] - mx));
+    int i = 0;
+    for (; i + 4 <= n_vocab; i += 4) {
+        sum += (double) expf(logits[i] - mx) + (double) expf(logits[i + 1] - mx)
+             + (double) expf(logits[i + 2] - mx) + (double) expf(logits[i + 3] - mx);
+    }
+    for (; i < n_vocab; i++) sum += (double) expf(logits[i] - mx);
     return {(double) mx + std::log(sum), best};
 }
 
@@ -224,8 +230,10 @@ bool eval_prefix_tree(
         return false;
     }
     node_stats.resize(nodes.size());
+    std::vector<const float *> node_logits(nodes.size());
     for (size_t q = 0; q < nodes.size(); q++) {
-        node_stats[q] = dist_stats(llama_get_logits_ith(z.ctx, (int) q), z.n_vocab);
+        node_logits[q] = llama_get_logits_ith(z.ctx, (int) q);
+        node_stats[q] = dist_stats(node_logits[q], z.n_vocab);
     }
     for (jsize i = 0; i < n; i++) {
         if (!usable[i] || (cand[i].size() > 1 && path[i].size() + 1 != cand[i].size())) continue;
@@ -233,7 +241,7 @@ bool eval_prefix_tree(
         double nll = z.first_stats.lse - (double) z.first[c[0]];
         for (size_t k = 0; k < path[i].size(); k++) {
             int q = path[i][k];
-            const float *lq = llama_get_logits_ith(z.ctx, q);
+            const float *lq = node_logits[(size_t) q];
             nll += node_stats[(size_t) q].lse - (double) lq[c[k + 1]];
         }
         out[(size_t) i] = (float) nll;

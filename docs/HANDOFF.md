@@ -6,13 +6,22 @@
 - FlickIME は作者 1 人（POCO F7）だけが使う、Android 用の日本語フリック IME。
 - 依頼ごとに次の流れで進めている:
   1. 変更する
-  2. `app/build.gradle.kts` の versionCode / versionName を 1 つ上げる（いまは 1.30）
+  2. `app/build.gradle.kts` の versionCode / versionName を 1 つ上げる（いまは 1.31）
   3. `./gradlew -q testDebugUnitTest assembleDebug` でテストとビルドを通す
   4. コミットして main に push する
   5. APK を作者に渡す
 - 会話は日本語でする。結論から書き、平易な言葉で説明する。
 - コミットメッセージは英語で書き、末尾に作業したモデルの Co-Authored-By 行を付ける。
 - `eval/`、`out/`、作者のログ（*.jsonl / *.txt）、ツイートで学習したモデルは、作者の私的なデータ。コミットにも返答にも書き写さない。
+
+## 1.31 = 英語なぞり入力の精度向上 + zenz LSE 計算高速化（12/07）
+- **Savant 1.4 並列探索の統合（`GlideDecoder.kt` / `GlideDecoderTest.kt` / `zenz_jni.cpp`）:**
+  - **英語グライド入力（`exp/savant-glide` より採用）:** 長さ窓の調整（`LEN_MIN = 0.6f`, `LEN_MAX = 1.5f`）・始点/終点キー中心からのアンカー距離コスト（`ANCHOR_W = 0.6f`）・2 次ベジェ角丸めテンプレート（`CORNER_CUT = 0.35f`、ホットループ内ゼロ確保維持）および回帰テスト `roundedCornersDecode` を統合。
+    - `GlideBenchTest`（`n=577, sigma=0.3`）: `top1 78.7% → 90.6%`（**+11.9pt**）、`top3 89.4% → 98.1%`（**+8.7pt**）、`1ms/word`。
+    - 高ノイズ汎化（`GLIDE_N=1200, GLIDE_SIGMA=0.35, n=1135`）: `top1 73.5% → 85.8%`、`top3 87.8% → 96.0%`、`1ms/word`。
+    - 個人語彙学習（`personal`）`42.0% → 90.7%` が `62.7% → 93.0%`、日常一般語（`general`）`78.2% → 87.7%`。
+  - **`zenz` JNI（`exp/savant-zenz` より採用）:** `dist_stats()` の全語彙 log-sum-exp を `exp(double)` → 4 倍展開 `expf`（和は `double` 維持で LSE 差 ~1e-7）へ変更し、NLL ループで取得済み logits ポインタを再利用。`dist_stats` パス単体で約 25% 高速化、`casual` / `ajimee` / `12/04 dev` の `CONVEVAL` 精度は完全一致。
+  - **補足（見送り記録・`exp/savant-decay`）:** 学習履歴の時間減衰・未選択予測整理の 3 仮説は、`NOZENZ` で改善に見えても `zenz=on` で `miss` 倍増や `KANAFIRST` 後退が起きたため不採用とした。
 
 ## 1.30 = ライブ変換中の文章途中タップで区切り変更＋ひらがな戻り（12/07）
 - **文章途中タップ時の読み位置マッピング（`Converter.kt` / `FlickIMEService.kt` / `ConverterTest.kt` / `SettingsActivity.kt`）:**
