@@ -24,6 +24,7 @@ class KeyboardView(context: Context, private val listener: Listener, private val
     interface Listener {
         fun onText(text: String)
         fun onAction(action: Action)
+        fun onCursorSlide(active: Boolean) {}
         fun onGlide(path: List<GlideDecoder.P>, centers: Map<Char, GlideDecoder.P>, keyWidth: Float, keyHeight: Float)
     }
 
@@ -94,6 +95,7 @@ class KeyboardView(context: Context, private val listener: Listener, private val
         val a = pressed?.action
         if ((a == Action.Left || a == Action.Right) && !gliding) {
             arrowSlide = true; arrowSliding = false; arrowAnchorX = curX
+            listener.onCursorSlide(true)
             repeatAction = if (a == Action.Left) Action.CursorLeft else Action.CursorRight
             listener.onAction(repeatAction)
             repeat.postDelayed(repeater, 70)
@@ -444,8 +446,10 @@ class KeyboardView(context: Context, private val listener: Listener, private val
             if (shift == 1) shift = 0
         } else if (spaceDrag) {
             spaceDrag = false // the slide moved the cursor; don't also type a space
+            listener.onCursorSlide(false)
         } else if (arrowSlide) {
             arrowSlide = false // held and slid: the cursor moved already
+            listener.onCursorSlide(false)
         } else if (k != null) fire(k)
         if (shiftHoldId >= 0 && shift == 0) shift = 1 // still holding shift: keep capitals coming
         trail.clear()
@@ -507,7 +511,7 @@ class KeyboardView(context: Context, private val listener: Listener, private val
                 }
                 if (pressed?.action == Action.Space) {
                     val step = if (layout.glide) keyWidth() * 0.6f else 14 * dp
-                    if (!spaceDrag && abs(x - downX) > step) { spaceDrag = true; spaceAnchorX = downX }
+                    if (!spaceDrag && abs(x - downX) > step) { spaceDrag = true; spaceAnchorX = downX; listener.onCursorSlide(true) }
                     if (spaceDrag) {
                         while (x - spaceAnchorX >= step) { listener.onAction(Action.CursorRight); spaceAnchorX += step; tick() }
                         while (spaceAnchorX - x >= step) { listener.onAction(Action.CursorLeft); spaceAnchorX -= step; tick() }
@@ -547,8 +551,10 @@ class KeyboardView(context: Context, private val listener: Listener, private val
                 activeId = -1
             }
             MotionEvent.ACTION_CANCEL -> {
+                val wasSliding = spaceDrag || arrowSlide
                 repeat.removeCallbacks(repeater); repeat.removeCallbacks(shiftLock); repeat.removeCallbacks(longPress)
-                repeat.removeCallbacks(arrowHold); arrowSlide = false
+                repeat.removeCallbacks(arrowHold); arrowSlide = false; arrowSliding = false; spaceDrag = false
+                if (wasSliding) listener.onCursorSlide(false)
                 lpOpen = false; pressed = null; gliding = false; trail.clear()
                 shiftHoldId = -1; activeId = -1; redraw()
             }

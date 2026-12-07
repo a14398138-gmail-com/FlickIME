@@ -6,13 +6,18 @@
 - FlickIME は作者 1 人（POCO F7）だけが使う、Android 用の日本語フリック IME。
 - 依頼ごとに次の流れで進めている:
   1. 変更する
-  2. `app/build.gradle.kts` の versionCode / versionName を 1 つ上げる（いまは 1.27）
+  2. `app/build.gradle.kts` の versionCode / versionName を 1 つ上げる（いまは 1.28）
   3. `./gradlew -q testDebugUnitTest assembleDebug` でテストとビルドを通す
   4. コミットして main に push する
   5. APK を作者に渡す
 - 会話は日本語でする。結論から書き、平易な言葉で説明する。
 - コミットメッセージは英語で書き、末尾に作業したモデルの Co-Authored-By 行を付ける。
 - `eval/`、`out/`、作者のログ（*.jsonl / *.txt）、ツイートで学習したモデルは、作者の私的なデータ。コミットにも返答にも書き写さない。
+
+## 1.28 = ライブ変換のスライド区切り調整中はひらがな表示に改善（12/07）
+- **スライド中のひらがな一時表示（`KeyboardView.kt` / `FlickIMEService.kt` / `SettingsActivity.kt`）:**
+  - `KeyboardView.Listener.onCursorSlide(active)` と下端スライドストリップの開始・終了通知を追加し、ライブ変換オン中にスペーススライド・`◀▶` 長押し／スライド・下端ストリップ横スライドをしている間（指を離すまで）は入力欄をひらがな表示（前半ハイライト＋1 文字等速のひらがなカーソル位置）に切り替えるようにした。
+  - スライド中も候補バー側には現在位置で区切ったライブ変換候補をリアルタイムにプレビューし、指を離した瞬間にその区切りで入力欄を即座にライブ再変換（停止 200ms 後の `zenz` 反映にも対応）する。
 
 ## 1.27 = ライブ変換モード + スペーススライド文節区切り（12/07）
 - **設定トグル（`CommitLog.kt` / `SettingsActivity.kt`）:**

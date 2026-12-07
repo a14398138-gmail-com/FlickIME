@@ -543,6 +543,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         var stripAnchorX = Float.NaN
         var stripAnchorY = Float.NaN
         var stripActive = false
+        var stripSlid = false
         val root = object : LinearLayout(this) {
             init { orientation = LinearLayout.VERTICAL }
             override fun dispatchDraw(canvas: android.graphics.Canvas) {
@@ -583,6 +584,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
                     val stepX = 12 * dp; val stepY = 24 * dp
                     val dx = e.x - stripAnchorX; val dy = e.y - stripAnchorY
                     if (kotlin.math.abs(dx) >= stepX && kotlin.math.abs(dx) >= kotlin.math.abs(dy) * 0.7f) {
+                        if (!stripSlid) { stripSlid = true; onCursorSlide(true) }
                         while (e.x - stripAnchorX >= stepX) { onAction(Action.CursorRight); stripAnchorX += stepX; v.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK) }
                         while (stripAnchorX - e.x >= stepX) { onAction(Action.CursorLeft); stripAnchorX -= stepX; v.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK) }
                         stripAnchorY = e.y
@@ -595,6 +597,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     val was = stripActive; stripActive = false; stripAnchorX = Float.NaN; stripAnchorY = Float.NaN
+                    if (stripSlid) { stripSlid = false; onCursorSlide(false) }
                     if (was) v.invalidate()
                     was
                 }
@@ -968,6 +971,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         rainbow = Prefs.rainbowComposing(this)
         showExpandButton = Prefs.expandButton(this)
         liveMode = Prefs.liveConversion(this)
+        cursorSliding = false
         super.onStartInputView(info, restarting)
         // rebuild the view when the theme was switched in settings
         if (::theme.isInitialized && themeKey != Prefs.themeKey(this)) setInputView(onCreateInputView())
@@ -1005,6 +1009,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         notice(null); bin.end()
         flushComposeDelete()
         super.onFinishInputView(finishingInput)
+        cursorSliding = false
         cursorMover.reset()
         if (reading.isNotEmpty()) commitCurrent()
         learner.corrections.finish()
@@ -1206,7 +1211,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
             // Only a real tap: the cursor actually moved, and not as the echo of our own edit. Some editors
             // report the new composing text before the new cursor, which looked like a tap inside it.
             val ownEcho = android.os.SystemClock.uptimeMillis() - lastComposeAt < 250
-            if (!ownEcho && newSelStart != oldSelStart && newSelStart == newSelEnd && selected < 0 &&
+            if (!ownEcho && !cursorSliding && newSelStart != oldSelStart && newSelStart == newSelEnd && selected < 0 &&
                 (!liveMode || shownComposing == reading.toString()) &&
                 candidatesEnd - candidatesStart == reading.length) {
                 val p = newSelStart - candidatesStart
@@ -1299,12 +1304,36 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
     private var liveReading = ""
     private var liveCandidate: Candidate? = null
     private var liveSplitLeft = -1
+    private var liveSegLen = -1
+    private var cursorSliding = false
     private var pendingZenzTask: Runnable? = null
 
     private fun clearLive() {
         liveReading = ""
         liveCandidate = null
         liveSplitLeft = -1
+        liveSegLen = -1
+    }
+
+    override fun onCursorSlide(active: Boolean) {
+        if (cursorSliding == active) return
+        cursorSliding = active
+        if (!liveMode || reading.isEmpty() || selected >= 0) return
+        if (active) {
+            bumpSeq()
+            showComposing()
+        } else {
+            val r = reading.toString()
+            val sl = segLen
+            if (liveCandidate != null && liveReading == r && liveSegLen == sl) {
+                showComposing()
+                if (Prefs.zenzEnabled(this) && r.length >= 2 && selected < 0) {
+                    scheduleLiveZenz(seq, r, sl, if (privateField) "" else compositionContext)
+                }
+            } else {
+                refresh()
+            }
+        }
     }
 
     // ---- rainbow (a toy): the unconverted text cycles through the hues, flowing left to right ----
@@ -1340,23 +1369,25 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         val ic = currentInputConnection ?: return
         main.removeCallbacks(rainbowTick)
         val r = reading.toString()
-        val liveText = if (liveMode && selected < 0 && r.isNotEmpty()) {
+        val useLiveDisplay = liveMode && !cursorSliding
+        val liveExact = liveCandidate != null && liveReading == r && liveSegLen == segLen
+        val liveText = if (useLiveDisplay && selected < 0 && r.isNotEmpty()) {
             when {
-                liveCandidate != null && liveReading == r -> liveCandidate!!.surface
+                liveExact -> liveCandidate!!.surface
                 liveCandidate != null && segLen == 0 && cur < 0 && r.startsWith(liveReading) && r.length > liveReading.length ->
                     liveCandidate!!.surface + r.substring(liveReading.length)
                 else -> r
             }
         } else ""
-        val liveHighlightEnd = if (liveMode && selected < 0 && segLen in 1 until r.length &&
-            liveReading == r && liveSplitLeft in 1 until liveText.length) liveSplitLeft else 0
+        val liveHighlightEnd = if (useLiveDisplay && selected < 0 && segLen in 1 until r.length &&
+            liveExact && liveSplitLeft in 1 until liveText.length) liveSplitLeft else 0
         val text: CharSequence = if (rainbow && selected < 0 && reading.isNotEmpty()) {
             main.postDelayed(rainbowTick, 70)
-            rainbowText(if (liveMode) liveText else r, if (liveMode) liveHighlightEnd else segLen)
+            rainbowText(if (useLiveDisplay) liveText else r, if (useLiveDisplay) liveHighlightEnd else segLen)
         } else if (selected >= 0) {
             val c = candidates[selected]
             c.surface + reading.substring(c.consumed)
-        } else if (liveMode) {
+        } else if (useLiveDisplay) {
             if (liveHighlightEnd > 0) {
                 android.text.SpannableString(liveText).apply {
                     setSpan(android.text.style.BackgroundColorSpan(Color.argb(90, 90, 140, 240)), 0, liveHighlightEnd, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
@@ -1374,9 +1405,9 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         if (!tick) lastComposeAt = android.os.SystemClock.uptimeMillis()
         val at = when {
             selected >= 0 -> text.length
-            liveMode -> when {
+            useLiveDisplay -> when {
                 cur == 0 -> 0
-                segLen in 1 until r.length && liveReading == r && liveSplitLeft in 0..text.length -> liveSplitLeft
+                segLen in 1 until r.length && liveExact && liveSplitLeft in 0..text.length -> liveSplitLeft
                 else -> text.length
             }
             else -> caret
@@ -1528,10 +1559,11 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
             }
             return
         }
-        // In live mode: keep showing the live conversion while typing ahead; skip transient hiragana on backspace/split slide.
-        val eagerComposing = liveCandidate == null ||
+        // In live mode: keep showing the live conversion while typing ahead; skip transient hiragana on backspace/split stop,
+        // and show plain hiragana while the user is actively sliding to adjust the boundary.
+        val eagerComposing = cursorSliding || liveCandidate == null ||
             (sl == 0 && cur < 0 && r.startsWith(liveReading) && r.length > liveReading.length) ||
-            liveReading == r
+            (liveReading == r && liveSegLen == sl)
         if (eagerComposing) showComposing()
         worker.execute {
             if (my != seq) return@execute
@@ -1578,59 +1610,69 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
                 liveReading = r
                 liveCandidate = liveCand
                 liveSplitLeft = splitLeft
-                showComposing()
+                liveSegLen = sl
+                if (!cursorSliding) showComposing()
                 renderCandidates()
-                if (needsZenz && selected < 0) {
-                    val task = Runnable {
-                        if (my != seq || selected >= 0) return@Runnable
-                        pendingZenzTask = null
-                        worker.execute {
-                            if (my != seq) return@execute
-                            var liveCand2: Candidate? = null
-                            var splitLeft2 = -1
-                            val cands2 = runCatching {
-                                val conv = Engine.get(applicationContext)
-                                if (sl in 1 until r.length) {
-                                    val left = r.substring(0, sl)
-                                    if (left.length >= 2 && !conv.zenzRanked(left, ctx)) conv.zenzRerank(left, ctx)
-                                    if (my != seq) return@execute
-                                    val leftSurf = Converter.pickLiveCandidate(conv.candidates(left, ctx), left.length)?.surface ?: left
-                                    val right = r.substring(sl)
-                                    val rightCtx = (ctx + leftSurf).takeLast(40)
-                                    if (right.length >= 2 && !conv.zenzRanked(right, rightCtx)) conv.zenzRerank(right, rightCtx)
-                                    if (my != seq) return@execute
-                                    val split2 = conv.liveSplit(r, sl, context = ctx)
-                                    val filtered2 = split2.candidates.filter { it.kind != Candidate.Kind.SYMBOL || !isEmojiLike(it.surface) || drawable(it.surface) }
-                                    liveCand2 = filtered2.firstOrNull()
-                                    splitLeft2 = split2.leftSurface.length
-                                    filtered2
-                                } else {
-                                    if (!conv.zenzRanked(r, ctx)) conv.zenzRerank(r, ctx)
-                                    if (my != seq) return@execute
-                                    val filtered2 = conv.candidates(r, ctx)
-                                        .filter { it.kind != Candidate.Kind.SYMBOL || !isEmojiLike(it.surface) || drawable(it.surface) }
-                                    liveCand2 = Converter.pickLiveCandidate(filtered2, r.length)
-                                    filtered2
-                                }
-                            }.getOrNull() ?: return@execute
-                            main.post {
-                                if (my != seq || selected >= 0) return@post
-                                val changed = liveCand2?.surface != liveCandidate?.surface || splitLeft2 != liveSplitLeft
-                                candidates = cands2
-                                candidatesEngine = "zenz"
-                                liveReading = r
-                                liveCandidate = liveCand2
-                                liveSplitLeft = splitLeft2
-                                if (changed) showComposing()
-                                renderCandidates()
-                            }
-                        }
+                if (!cursorSliding && needsZenz && selected < 0) scheduleLiveZenz(my, r, sl, ctx)
+            }
+        }
+    }
+
+    private fun scheduleLiveZenz(my: Int, r: String, sl: Int, ctx: String) {
+        pendingZenzTask?.let { main.removeCallbacks(it); pendingZenzTask = null }
+        val task = Runnable {
+            if (my != seq || selected >= 0 || cursorSliding) return@Runnable
+            pendingZenzTask = null
+            worker.execute {
+                if (my != seq || cursorSliding) return@execute
+                var liveCand2: Candidate? = null
+                var splitLeft2 = -1
+                val cands2 = runCatching {
+                    val conv = Engine.get(applicationContext)
+                    if (conv.zenz == null) return@execute
+                    if (sl in 1 until r.length) {
+                        val left = r.substring(0, sl)
+                        val leftNeeded = left.length >= 2 && !conv.zenzRanked(left, ctx)
+                        if (leftNeeded) conv.zenzRerank(left, ctx)
+                        if (my != seq || cursorSliding) return@execute
+                        val leftSurf = Converter.pickLiveCandidate(conv.candidates(left, ctx), left.length)?.surface ?: left
+                        val right = r.substring(sl)
+                        val rightCtx = (ctx + leftSurf).takeLast(40)
+                        val rightNeeded = right.length >= 2 && !conv.zenzRanked(right, rightCtx)
+                        if (rightNeeded) conv.zenzRerank(right, rightCtx)
+                        if (my != seq || cursorSliding) return@execute
+                        if (!leftNeeded && !rightNeeded) return@execute
+                        val split2 = conv.liveSplit(r, sl, context = ctx)
+                        val filtered2 = split2.candidates.filter { it.kind != Candidate.Kind.SYMBOL || !isEmojiLike(it.surface) || drawable(it.surface) }
+                        liveCand2 = filtered2.firstOrNull()
+                        splitLeft2 = split2.leftSurface.length
+                        filtered2
+                    } else {
+                        if (conv.zenzRanked(r, ctx)) return@execute
+                        conv.zenzRerank(r, ctx)
+                        if (my != seq || cursorSliding) return@execute
+                        val filtered2 = conv.candidates(r, ctx)
+                            .filter { it.kind != Candidate.Kind.SYMBOL || !isEmojiLike(it.surface) || drawable(it.surface) }
+                        liveCand2 = Converter.pickLiveCandidate(filtered2, r.length)
+                        filtered2
                     }
-                    pendingZenzTask = task
-                    main.postDelayed(task, LIVE_ZENZ_DELAY_MS)
+                }.getOrNull() ?: return@execute
+                main.post {
+                    if (my != seq || selected >= 0 || cursorSliding) return@post
+                    val changed = liveCand2?.surface != liveCandidate?.surface || splitLeft2 != liveSplitLeft || liveSegLen != sl
+                    candidates = cands2
+                    candidatesEngine = "zenz"
+                    liveReading = r
+                    liveCandidate = liveCand2
+                    liveSplitLeft = splitLeft2
+                    liveSegLen = sl
+                    if (changed) showComposing()
+                    renderCandidates()
                 }
             }
         }
+        pendingZenzTask = task
+        main.postDelayed(task, LIVE_ZENZ_DELAY_MS)
     }
 
     private fun commitCurrent() {
@@ -1640,17 +1682,17 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
     private fun commitLive() {
         val r = reading.toString()
         if (r.isEmpty()) return
+        val sl = segLen
         // Freeze whatever is currently shown so a racing background zenz pass never alters the commit on Enter.
         bumpSeq()
         val live = liveCandidate
-        if (live != null && liveReading == r) {
+        if (live != null && liveReading == r && liveSegLen == sl) {
             val rank = candidates.indexOf(live).let { if (it >= 0) it else 0 }
             commit(live, rank = rank)
             return
         }
         val conv = Engine.converter
         val ctx = if (privateField) "" else compositionContext
-        val sl = segLen
         val c = if (conv == null) null else runCatching {
             if (sl in 1 until r.length) conv.liveSplit(r, sl, context = ctx).candidates.firstOrNull()
             else Converter.pickLiveCandidate(conv.candidates(r, ctx), r.length)
