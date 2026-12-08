@@ -9,3 +9,6 @@ app/.cxx/
 /out/
 # large model, built with tools/zenz_medium_gguf.py
 app/src/main/assets/zenz-medium.gguf
+
+# local Claude Code machine-specific notes (never commit)
+CLAUDE.local.md

@@ -6,13 +6,42 @@
 - FlickIME は作者 1 人（POCO F7）だけが使う、Android 用の日本語フリック IME。
 - 依頼ごとに次の流れで進めている:
   1. 変更する
-  2. `app/build.gradle.kts` の versionCode / versionName を 1 つ上げる（いまは 1.31）
+  2. `app/build.gradle.kts` の versionCode / versionName を 1 つ上げる（いまは 1.36）
   3. `./gradlew -q testDebugUnitTest assembleDebug` でテストとビルドを通す
   4. コミットして main に push する
   5. APK を作者に渡す
 - 会話は日本語でする。結論から書き、平易な言葉で説明する。
 - コミットメッセージは英語で書き、末尾に作業したモデルの Co-Authored-By 行を付ける。
 - `eval/`、`out/`、作者のログ（*.jsonl / *.txt）、ツイートで学習したモデルは、作者の私的なデータ。コミットにも返答にも書き写さない。
+
+## 1.36 = 左手持ちパターン1・片手配置と寄せ位置（12/08, `174aca4`）
+- **片手持ち 12 キー配列と寄せ位置（`PadParams.kt` / `KeyboardView.kt` / `CommitLog.kt` / `SettingsActivity.kt` / `PadParamsTest.kt`）:**
+  - `PadParams.handMode`（`0=標準`, `1=左手持ち(パターン1)`, `2=右手持ち`）と `PadParams.align`（`0=中央`, `1=左寄せ`, `2=右寄せ`）および `keyBounds12()` を追加し、シングルトン `Layouts.kana` / `Layouts.number` を壊さず動的に列配置を変更できるようにした。
+  - 左手持ち（パターン1）はひらがな 3 列を左端に詰め、内側列（`col3`）に `⌫ / ◀ / ␣ / ⏎`、右端列（`col4`）に `⚙ / ▶ / 😊 / 123` を配置（`◀` は常に `▶` の左）。数字パッド側も同様のパターン1配置に対応。
+  - `KeyboardView` で横幅 100% 未満時の `contentLeft` を寄せ位置に対応させ、左右端列でのフリックポップアップを画面内にクランプ（`drawFlickPopup`）。
+  - 設定画面の「12キーの配置・サイズ調整」に配列・寄せ位置の `RadioGroup` を追加（「ここで試し打ち」を開いたままリアルタイム反映）。
+  - テスト: `PadParamsTest` 6/6 合格を含む計 113 件実行（103 件合格、10 件は `ZENZ_LIB` / `ZENZ_MODEL` 未設定時のスキップ、失敗 0）。
+
+## 1.35 = 変換精度（Savant 1.4 並列探索の統合）（12/08, `75f1876`）
+- **変換・予測・ライブ変換の統合（`Converter.kt` / `FlickIMEService.kt` / `ConverterTest.kt`）:**
+  - `zenzWeight = 0.15f`、`zenzGenPenalty = -2000`、`reorder()` 内の `historyRankKey()`（一致した学習履歴の優先順位維持）を採用。
+  - `candidates()` で余剰 N-best 経路と読み先頭が一致する接頭語変換候補を `reorder()` 後に追加し、部分確定の到達性を改善。
+  - `Converter.shouldRunLiveZenz`（`liveZenzSkipPicks = 3`）を追加し、`scheduleLiveZenz()` で不要な背景推論を削減。
+  - 計測結果（`zenz=on` dev）: `12/04 dev` `top1 86.4% → 87.2%`、`mrr 0.901 → 0.905`、`taps 1.16 → 1.13`、`miss 1.3% → 1.0%` / `12/07 dev` `taps 1.15 → 1.12`、`miss 1.5% → 1.0%` / `PREDEVAL ksr 6.7% → 7.0%` / `KANAFIRST conv top1 90.4% → 91.3%`（一時ワークツリー・`exp/savant-*` ブランチは整理済み）。
+
+## 1.34 = 12キーのサイズ調整スライダー（12/07, `a86cc80`）
+- **`PadParams.kt` / `KeyDef.col12` / `FlickIMEService.prefListener` / `SettingsActivity.kt` / `PadParamsTest.kt`:**
+  - 12 キーの高さ・横幅・左右ボタン幅・キーの隙間・下部スライドバーの広さを「ここで試し打ち」を開いたままリアルタイム調整できる 5 本の SeekBar と初期値リセットボタンを追加。
+
+## 1.33 = 削除左スライド加速・コンパクト化・カーソル速度調整（12/07, `891975f`）
+- **`CursorSlider.kt` / `KeyboardView.kt` / `CursorSliderTest.kt`:**
+  - `⌫` キーの左スライドで削除速度と連打バーストが加速する処理（`bsSliding` / `bsAccel`）を追加。
+  - 12 キーの基準サイズ・余白を詰め（`rowHeightDp = 52f`, `mH = 2.2dp`, `mV = 2.6dp`, `edgePad = 2dp`）、指の動きの速さに合わせてカーソル移動量を調整する `CursorSlider`（5/5 合格）をスペーススライド・`◀▶` 長押しスライド・下部スライドバーへ導入。
+
+## 1.32 = 10列ローマ字試作（凍結中）・12キー比率と下部バー調整（12/07, `4ab480a`）
+- **`Romaji.kt` / `Layouts.romaji` / `Prefs.romajiInput` / `RomajiTest.kt`:**
+  - 10 列 4 段ローマ字入力（`Prefs.romajiInput`、既定値オフ・9/9 合格）を追加（**作者要望により現在凍結中**）。
+  - 12 キー左右ボタン列を `SIDE = 0.205f` に広げ、下部カーソルスライド領域を拡大。
 
 ## 1.31 = 英語なぞり入力の精度向上 + zenz LSE 計算高速化（12/07）
 - **Savant 1.4 並列探索の統合（`GlideDecoder.kt` / `GlideDecoderTest.kt` / `zenz_jni.cpp`）:**
@@ -311,3 +340,7 @@ ksr について（12/04 に調べた）:
     - `PATH` に llvm-mingw の `bin` と SDK の cmake の `bin` を足し、`JAVA_HOME` を設定して、短いパス（`subst Q:`）から `tools/loop/build_zenz_host.sh` を実行する。実行時ライブラリは静的リンクするので、できた `libzenzjni.dll` はそれだけで読める。
     - スマホで使っているモデルは作者がツイートで学習したもの（私的なデータ）。Google ドライブの `zenz-tweets.gguf` を `build/zenz/`（git の対象外）に置くと、`setup.sh` が `ZENZ_MODEL` に設定する。
     - zenz ありの評価は遅い（log の 1 件で 0.3 秒ほど、全部で 10 分前後）。試行の途中は `NOZENZ=1 tools/loop/eval_all.sh …`（zenz なし）で絞り込み、採否は zenz ありで決める。
+- **現在の凍結事項・追加の運用メモ（12/08）:**
+  - ローマ字キーボード（`Prefs.romajiInput` / `Layouts.romaji`）は作者の指示により現在凍結中（既定値オフのまま触らない）。
+  - Google Drive 向け APK 署名は、`apksigner` で必ず先にローカルの一時パスへ署名出力（`--v4-signing-enabled false`）＋ `zipalign -c -P 16 4` 検証を行い、完成後に Google Drive フォルダへコピーすること（DriveFS へ直接 `--out` すると `CONTENT_METADATA_MISMATCH` で削除されることがある）。
+  - 最新のローカル評価データ（11/29〜12/07 分）は git 管理外の `out/eval_1207/` に取り込み済み（私的データのため中身を引用・コミットしない）。
