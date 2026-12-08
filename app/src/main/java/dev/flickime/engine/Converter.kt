@@ -32,12 +32,12 @@ class Converter(
 
     /** How much the language model counts against the dictionary costs when ranking sentences. */
     var lmWeight = DEFAULT_LM_WEIGHT
-        set(v) { field = v; synchronized(this) { cache.clear(); zenzCache.clear() } }
+        set(v) { field = v; synchronized(this) { cache.clear(); zenzCache.clear(); zenzSlipCache.clear() } }
 
     /**
      * [entry] >= 0 points into the system dictionary; otherwise [text] holds the surface.
-     * [fixedReading]: the word's reading with a ゛ / ゜ / 小 the user forgot put back (only in [build] with
-     * forgotMarks); the typed one otherwise.
+     * [fixedReading]: the word's reading with one slipped kana put back (a forgotten ゛ / ゜ / 小 or a neighbouring
+     * key's kana; only in [build] with slips); the typed one otherwise.
      */
     private class Node(
         val start: Int, val end: Int, val entry: Int, val text: String?,
@@ -129,17 +129,20 @@ class Converter(
     }
 
     /**
-     * [forgotMarks]: also system dictionary words whose reading has one ゛ / ゜ / 小 more than what was typed
-     * (ひきだせ for ひきたせ), at [forgotPenalty] each, for [slipFix].
+     * [slips]: also dictionary words whose reading differs from what was typed in one kana that slipped
+     * ([slipForms]: ひきだせ for ひきたせ, かいしゃ for かいしや, にほん for ひほん), at that slip's penalty each, for [slipFix].
      */
-    private fun build(reading: String, forgotMarks: Boolean = false): Lattice {
+    private fun build(reading: String, slips: Boolean = false, wide: Boolean = true): Lattice {
         val n = reading.length
         val ends = Array(n + 1) { ArrayList<Node>() }
         val bos = Node(0, 0, -1, "", 0, 0, 0).also { it.total = 0; it.surfaceCache = "" }
         ends[0].add(bos)
         val userEmpty = userDict.isEmpty()
         val historyEmpty = history.isEmpty()
-        val marked = if (forgotMarks) StringBuilder(reading) else null
+        val marked = if (slips) StringBuilder(reading) else null
+        val slipChars = if (slips) arrayOfNulls<String>(n) else null
+        val slipCosts = if (slips) arrayOfNulls<IntArray>(n) else null
+        if (slips) for (j in 0 until n) slipForms(reading[j], wide)?.let { slipChars!![j] = it.first; slipCosts!![j] = it.second }
         for (i in 0 until n) {
             val prevs = ends[i]
             if (prevs.isEmpty()) continue
@@ -209,17 +212,20 @@ class Converter(
                     len++
                 }
             }
-            // One kana of the word with the ゛ / ゜ / 小 the user forgot (one per word; each costs extra).
+            // One kana of the word as it was meant: a ゛ / ゜ / 小 the user forgot, or the kana of the key next to the
+            // one hit (one per word; each costs its slip's penalty).
             // Outer j / inner len visits every (i, end) in the exact same (j, f, e) order as outer len / inner j,
             // while pruning empty prefix ranges immediately (still checking userDict when non-empty).
             if (marked != null) {
                 val jLimit = if (userEmpty) minOf(i + maxLen, i + dictMax + 1) else i + maxLen
                 for (j in i until jLimit) {
-                    val forms = Kana.markedForms(reading[j]) ?: continue
+                    val forms = slipChars!![j] ?: continue
+                    val costs = slipCosts!![j]!!
                     val k = j - i
                     val origJ = reading[j]
                     for (fi in 0 until forms.length) {
                         val f = forms[fi]
+                        val pen = costs[fi]
                         var mr = when (k) {
                             0 -> dict.prefixStart(f)
                             1 -> if (dictMax >= 1) dict.prefixStep(prefixRanges[1], 1, f, ch0) else 0L
@@ -235,7 +241,7 @@ class Converter(
                                 val fr = marked.substring(i, i + len)
                                 if (!userEmpty) {
                                     for (w in userDict.lookup(fr)) {
-                                        place(Node(i, i + len, -1, w.surface, w.posId, w.posId, boosted(w) + forgotPenalty, fr))
+                                        place(Node(i, i + len, -1, w.surface, w.posId, w.posId, boosted(w) + pen, fr))
                                     }
                                 }
                                 if (rIdx >= 0) {
@@ -266,7 +272,7 @@ class Converter(
                                             else scores[dict.surface(e)] ?: 0
                                             learnedCost(len, ec, minCost, sc)
                                         }
-                                        place(Node(i, i + len, e, null, dict.lid(e), dict.rid(e), c + forgotPenalty, fr))
+                                        place(Node(i, i + len, e, null, dict.lid(e), dict.rid(e), c + pen, fr))
                                     }
                                 }
                             }
@@ -635,9 +641,31 @@ class Converter(
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<Sentence>>?) = size > 24
     }
 
+    /** zenz judges slip repairs ([slipRepair]): the repair is scored with the reading as it was meant. */
+    var zenzSlipFixes = (System.getenv("EVAL_ZENZ_SLIPS") ?: "1") == "1"
+    /** How much more natural (n-gram) a repair must read to be shown to zenz at all (looser than [slipPenalty]). */
+    var zenzSlipGate = System.getenv("EVAL_ZENZ_SLIP_GATE")?.toInt() ?: 0
+    /**
+     * A repair is offered (second place) when its zenz total is at least this much below the best sentence's (nats),
+     * and takes the first place when it is [zenzSlipFirst] below. Author's log, dev (12/04 / 12/07), with the narrow
+     * repairs as the fallback: the conversion of a slipped reading is in the top two for 48.6 / 50.2% (forgotten mark),
+     * 40.2 / 40.9% (neighbouring key), 60.7 / 61.6% (ま / わ ⇄ ゛), first for 14.5 / 15.7, 10.1 / 14.7, 33.3 / 33.4%;
+     * a wrong repair is in the bar for 2.4 / 3.0% of correctly typed readings, first for 0.3 / 0.0%. Offered at 0
+     * instead: about 5 pt more in the top two, but a wrong repair for about 7-8% (docs/HANDOFF.md 1.39).
+     */
+    var zenzSlipShow = System.getenv("EVAL_ZENZ_SLIP_SHOW")?.toFloat() ?: -1f
+    var zenzSlipFirst = System.getenv("EVAL_ZENZ_SLIP_FIRST")?.toFloat() ?: 3f
+
+    /** What zenz made of the best slip repair of a reading: [margin] = its total minus the best sentence's. */
+    private class ZenzSlip(val missed: Set<Int>, val repair: Sentence?, val margin: Float, val gain: Int = 0)
+    // larger than zenzCache, so a ranked reading never loses its repair verdict first
+    private val zenzSlipCache = object : LinkedHashMap<String, ZenzSlip>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ZenzSlip>?) = size > 48
+    }
+
     private fun checkVersion() {
         val v = history.version.toLong() * 1_000_003L + userDict.version
-        if (v != cacheVersion) { cache.clear(); zenzCache.clear(); surplus.clear(); synchronized(phraseCache) { phraseCache.clear() }; cacheVersion = v }
+        if (v != cacheVersion) { cache.clear(); zenzCache.clear(); zenzSlipCache.clear(); surplus.clear(); synchronized(phraseCache) { phraseCache.clear() }; cacheVersion = v }
     }
 
     /** zenz results depend on the text before the composition, so it is part of the key. */
@@ -651,8 +679,38 @@ class Converter(
         return ngramSentences(reading)
     }
 
-    /** Has zenz already ranked this reading in this context? */
-    @Synchronized fun zenzRanked(reading: String, context: String): Boolean { checkVersion(); return zenzCache.containsKey(zkey(reading, context)) }
+    /** Has zenz already ranked this reading in this context (with the ゛ presses that did nothing as they are now)? */
+    @Synchronized fun zenzRanked(reading: String, context: String): Boolean {
+        checkVersion()
+        val k = zkey(reading, context)
+        return zenzCache.containsKey(k) && zenzSlipCache[k]?.missed == missedMaAt
+    }
+
+    /** zenz's verdict on the slip repairs of [reading] when it has ranked it as it is typed now, else null. */
+    @Synchronized private fun zenzSlipVerdict(reading: String, context: String): ZenzSlip? {
+        val k = zkey(reading, context)
+        return zenzSlipCache[k]?.takeIf { it.missed == missedMaAt && zenzCache.containsKey(k) }
+    }
+
+    /**
+     * For evaluation: zenz's verdict on [reading]'s best slip repair: its surface, its margin over the best sentence
+     * (zenz), and its n-gram gain ([SlipRepair.gain]).
+     */
+    fun zenzSlipOf(reading: String, context: String): Triple<String, Float, Int>? =
+        zenzSlipVerdict(reading, context)?.let { v -> v.repair?.let { Triple(it.surface, v.margin, v.gain) } }
+
+    /**
+     * The best slip repair, scored by zenz with the reading as it was meant (an n-gram score of its own reading,
+     * comparable to how the typed reading's sentences are scored), against the best of [ranked]; null if none.
+     */
+    private fun zenzSlip(z: Zenz, reading: String, context: String, ranked: List<Sentence>, missed: Set<Int>): ZenzSlip? {
+        val fix = slipRepair(reading, zenzSlipGate, missed) ?: return null
+        val surface = fix.sentence.surface
+        if (ranked.isEmpty() || ranked.any { it.surface == surface }) return null
+        val nll = z.score(fix.reading, context, listOf(surface))?.firstOrNull() ?: return null
+        val total = fix.sentence.score * zenzWeight / 1000f + nll
+        return ZenzSlip(missed, Sentence(fix.sentence.segments, fix.sentence.score, total), total - ranked.first().zenz, fix.gain)
+    }
 
     /**
      * Re-ranks the sentence candidates of [reading] with zenz (slow: call off the typing thread).
@@ -660,6 +718,7 @@ class Converter(
      */
     fun zenzRerank(reading: String, context: String): Boolean {
         val z = zenz ?: return false
+        val missed = missedMaAt
         val base = synchronized(this) { checkVersion(); ngramSentences(reading) }
         if (base.size < 2) return false
         val version = cacheVersion
@@ -719,9 +778,12 @@ class Converter(
         }
         val total = FloatArray(all.size) { all[it].score * zenzWeight / 1000f + nll[it] }
         val ranked = all.indices.sortedBy { total[it] }.map { Sentence(all[it].segments, all[it].score, total[it]) }
+        val slip = if (slipFixes && zenzSlipFixes) zenzSlip(z, reading, context, ranked, missed) else null
         synchronized(this) {
             if (version != cacheVersion) return false
-            zenzCache[zkey(reading, context)] = ranked
+            val k = zkey(reading, context)
+            zenzCache[k] = ranked
+            zenzSlipCache[k] = slip ?: ZenzSlip(missed, null, Float.NaN)
         }
         return ranked.first().surface != base.first().surface
     }
@@ -1020,35 +1082,42 @@ class Converter(
         return total + (if (cur == -1) 0 else cur)
     }
 
-    // ---- ま ⇄ ゛ slips: on the 12-key pad ま sits right above the ゛゜小 key ----
+    // ---- slips onto a key next to the one aimed at. On the 12-key pad ま sits right above the ゛゜小 key and
+    // わ right of it, so a ゛ can come out as ま / わ and the other way round; any kana can land on a neighbour ----
 
-    /** Positions in the reading where the ゛ key was pressed and did nothing (a ま that hit ゛), from the IME. */
+    /** Positions in the reading where the ゛ key was pressed and did nothing (a ま / わ that hit ゛), from the IME. */
     @Volatile var missedMaAt: Set<Int> = emptySet()
     /** How much more natural (lattice + LM cost) the repaired reading must be before it is offered. */
     // synthetic slips from the author's log (11/23-28): 79.8% repaired into the top two, and a repair shown
     // in the top three for 0.2% of correctly typed readings; one / ksr unchanged
     var slipPenalty = 2000
+    /** ゛ ⇄ わ slips as well as ゛ ⇄ ま (わ sits right of the ゛゜小 key). */
+    var waSlipFixes = (System.getenv("EVAL_WA_SLIPS") ?: "1") == "1"
 
     /**
-     * Readings one ま ⇄ ゛ slip away from [reading]: X + ま where ゛ was meant (ありかまとう → ありがとう),
-     * a ゛ / ゜ / 小 where ま was meant (いぎす → いきます), and a ま dropped where ゛ did nothing.
+     * Readings one ま / わ ⇄ ゛ slip away from [reading]: X + ま where ゛ was meant (ありかまとう → ありがとう),
+     * a ゛ / ゜ / 小 where ま was meant (いぎす → いきます), and a ま dropped where ゛ did nothing; the same with わ
+     * (がいい → かわいい; only when [wide]).
      */
-    fun slipReadings(reading: String, missed: Set<Int> = missedMaAt): List<String> {
+    fun slipReadings(reading: String, missed: Set<Int> = missedMaAt, wide: Boolean = true): List<String> {
         val out = LinkedHashSet<String>()
-        for (i in 0 until reading.length - 1) if (reading[i + 1] == 'ま') {
-            for (f in Kana.lastKanaForms(reading.substring(i, i + 1)).drop(1)) out.add(reading.substring(0, i) + f + reading.substring(i + 2))
+        val waToo = wide && waSlipFixes
+        for (m in if (waToo) "まわ" else "ま") {
+            for (i in 0 until reading.length - 1) if (reading[i + 1] == m) {
+                for (f in Kana.lastKanaForms(reading.substring(i, i + 1)).drop(1)) out.add(reading.substring(0, i) + f + reading.substring(i + 2))
+            }
+            for (i in reading.indices) {
+                val b = Kana.baseForm(reading[i]) ?: continue
+                out.add(reading.substring(0, i) + b + m + reading.substring(i + 1))
+            }
+            for (p in missed) if (p in 0..reading.length) out.add(reading.substring(0, p) + m + reading.substring(p))
         }
-        for (i in reading.indices) {
-            val b = Kana.baseForm(reading[i]) ?: continue
-            out.add(reading.substring(0, i) + b + "ま" + reading.substring(i + 1))
-        }
-        for (p in missed) if (p in 0..reading.length) out.add(reading.substring(0, p) + "ま" + reading.substring(p))
         out.remove(reading)
-        return out.take(8)
+        return out.take(if (waToo) 12 else 8)
     }
 
-    private val slipCache = object : LinkedHashMap<String, Sentence?>(32, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Sentence?>?) = size > 32
+    private val slipCache = object : LinkedHashMap<String, SlipRepair?>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, SlipRepair?>?) = size > 32
     }
 
     private fun bestNgramSentence(reading: String, maxF: Int = Int.MAX_VALUE): Sentence? {
@@ -1065,31 +1134,53 @@ class Converter(
         return bestNodes?.let { Sentence(toSegments(it), bestScore) }
     }
 
+    /**
+     * A repair of a slip: the best conversion, the reading as it was meant (what zenz is shown), and how much more
+     * natural (lattice + LM cost) it reads than the best conversion of what was typed.
+     */
+    class SlipRepair(val sentence: Sentence, val reading: String, val gain: Int = 0)
+
     /** The repaired reading's best conversion when it reads far more naturally than what was typed, else null. */
-    fun slipFix(reading: String): Sentence? {
+    fun slipFix(reading: String, wide: Boolean = true): Sentence? = slipRepair(reading, wide = wide)?.sentence
+
+    /**
+     * Without zenz's verdict only the narrow repairs (a forgotten ゛ / ゜ / 小, ま ⇄ ゛) are offered: from the n-gram
+     * score alone the wide ones (a neighbouring key, わ ⇄ ゛) put a wrong repair in the bar far too often (12/04 dev:
+     * noise 1.5 → 9.5%). With zenz loaded, its verdict replaces this as soon as it has ranked the reading.
+     */
+    var ngramWideSlips = (System.getenv("EVAL_NGRAM_WIDE") ?: "0") == "1"
+
+    /**
+     * The best repair of one slip in [reading] when it reads at least [gate] more naturally (lattice + LM cost)
+     * than what was typed, else null. [missed]: where ゛ did nothing. [wide]: also a neighbouring key's kana, わ ⇄ ゛
+     * (else only a forgotten ゛ / ゜ / 小 and ま ⇄ ゛).
+     */
+    fun slipRepair(reading: String, gate: Int = slipPenalty, missed: Set<Int> = missedMaAt, wide: Boolean = true): SlipRepair? {
         if (reading.length < 3) return null
-        val missed = missedMaAt
-        val key = if (missed.isEmpty()) reading else reading + "\u0000" + missed.joinToString(",")
+        // the knobs are part of the key: switching a kind of slip on or off must not reuse what it found
+        val key = reading + "\u0001" + gate + "\u0001" + (if (forgotMarkFixes) forgotPenalty else -1) + "," +
+            (if (keySlipFixes) keySlipPenalty else -1) + "," + diagSlipPenalty + "," + flickSlipPenalty + "," + waSlipFixes + "," + wide +
+            (if (missed.isEmpty()) "" else "\u0000" + missed.joinToString(","))
         synchronized(this) { checkVersion(); if (slipCache.containsKey(key)) return slipCache[key] }
-        val alts = slipReadings(reading, missed)
+        val alts = slipReadings(reading, missed, wide)
         val res = if (lm == null) null else synchronized(this) {
             val orig = ngramSentences(reading).first()
             val canClamp = !history.hasPairs() && lmWeight >= 0f
-            var bestAlt: Sentence? = null
-            var bestLimit = orig.score - slipPenalty
+            var bestAlt: SlipRepair? = null
+            var bestLimit = orig.score - gate
             for (i in 0 until alts.size) {
                 val maxF = if (canClamp) bestLimit - 1 else Int.MAX_VALUE
                 val cand = bestNgramSentence(alts[i], maxF) ?: continue
                 if (cand.surface != orig.surface && cand.score < bestLimit) {
-                    bestAlt = cand
+                    bestAlt = SlipRepair(cand, alts[i], orig.score - cand.score)
                     bestLimit = cand.score
                 }
             }
-            if (forgotMarkFixes) {
+            if (forgotMarkFixes || (wide && (keySlipFixes || diagSlipPenalty >= 0 || flickSlipPenalty >= 0))) {
                 val maxF = if (canClamp) bestLimit - 1 else Int.MAX_VALUE
-                val cand = forgotMarkFix(reading, orig.surface, maxF)
-                if (cand != null && cand.score < bestLimit) {
-                    bestAlt = cand
+                val cand = oneSlipFix(reading, orig.surface, maxF, wide)
+                if (cand != null && cand.sentence.score < bestLimit) {
+                    bestAlt = SlipRepair(cand.sentence, cand.reading, orig.score - cand.sentence.score)
                 }
             }
             bestAlt
@@ -1102,10 +1193,42 @@ class Converter(
     var forgotMarkFixes = true
     /** What each word with a mark put back costs on top of its dictionary cost. */
     var forgotPenalty = 300
+    /** Repairs a kana that landed on the key above / below / left / right with the flick meant ([KeySlips]: ひほん → 日本). */
+    var keySlipFixes = (System.getenv("EVAL_KEY_SLIPS") ?: "1") == "1"
+    /** What each word with a neighbouring key's kana put back costs on top of its dictionary cost. */
+    var keySlipPenalty = System.getenv("EVAL_KEY_SLIP_PENALTY")?.toInt() ?: 1000
+    /** The same for the kana of a diagonal key, and for another flick of the same key (negative: not tried). */
+    var diagSlipPenalty = System.getenv("EVAL_DIAG_SLIP_PENALTY")?.toInt() ?: -1
+    var flickSlipPenalty = System.getenv("EVAL_FLICK_SLIP_PENALTY")?.toInt() ?: -1
+
+    /** What [c] may have been meant as (one slip), and what each costs; null if nothing. */
+    private fun slipForms(c: Char, wide: Boolean): Pair<String, IntArray>? {
+        var forms: StringBuilder? = null
+        var costs: IntArray? = null
+        var size = 0
+        fun add(cands: String?, pen: Int) {
+            if (cands == null || pen < 0) return
+            for (f in cands) {
+                if (f == c) continue
+                val sb = forms ?: StringBuilder().also { forms = it; costs = IntArray(12) }
+                if (sb.indexOf(f.toString()) >= 0) continue
+                if (size == costs!!.size) costs = costs!!.copyOf(size * 2)
+                sb.append(f); costs!![size++] = pen
+            }
+        }
+        if (forgotMarkFixes) add(Kana.markedForms(c), forgotPenalty)
+        if (wide) {
+            if (keySlipFixes) add(KeySlips.neighbours(c), keySlipPenalty)
+            add(KeySlips.diagonals(c), diagSlipPenalty)
+            add(KeySlips.sameKey(c), flickSlipPenalty)
+        }
+        val sb = forms ?: return null
+        return sb.toString() to costs!!.copyOf(size)
+    }
 
     /**
      * Exact 2-state `(node, fixed in {0, 1})` forward DP + backward A* returning up to [k] distinct-surface
-     * paths (excluding [origSurface]) that contain exactly ONE forgotten-mark replacement node.
+     * paths (excluding [origSurface]) that contain exactly ONE slip replacement node.
      */
     private fun nBestOneFix(
         lat: Lattice,
@@ -1354,11 +1477,11 @@ class Converter(
     }
 
     /**
-     * The best conversion (excluding [origSurface]) that puts back one forgotten ゛ / ゜ / 小, or null. One only:
+     * The best conversion (excluding [origSurface]) that repairs one slipped kana ([slipForms]), or null. One only:
      * with two the lattice finds far-fetched readings (はくし → ばくし and か → が together: 研究科博士 → 研究が爆死).
      */
-    private fun forgotMarkFix(reading: String, origSurface: String, maxF: Int = Int.MAX_VALUE): Sentence? {
-        val lat = build(reading, forgotMarks = true)
+    private fun oneSlipFix(reading: String, origSurface: String, maxF: Int = Int.MAX_VALUE, wide: Boolean = true): SlipRepair? {
+        val lat = build(reading, slips = true, wide = wide)
         val paths = nBestOneFix(lat, nbestSearch, origSurface, maxF)
         var bestNodes: List<Node>? = null
         var bestScore = Int.MAX_VALUE
@@ -1367,7 +1490,9 @@ class Converter(
             val sc = cost + lmScore(nodes, reading)
             if (sc < bestScore) { bestScore = sc; bestNodes = nodes }
         }
-        return bestNodes?.let { Sentence(toSegments(it), bestScore) }
+        val nodes = bestNodes ?: return null
+        val meant = buildString { for (nd in nodes) append(nd.fixedReading ?: reading.substring(nd.start, nd.end)) }
+        return SlipRepair(Sentence(toSegments(nodes), bestScore), meant)
     }
 
     /** Best segmentation. Returns list of (readingLen, surface). */
@@ -1558,6 +1683,16 @@ class Converter(
                 history.count(fr, p.surface) > 0 || userDict.lookup(fr).any { w -> w.surface == p.surface }
         }
         fun sentence(s: Sentence) = Candidate(s.surface, n, Candidate.Kind.SENTENCE, s.segments)
+        // a slip repaired: the one zenz finds natural enough once it has ranked the reading; otherwise the narrow
+        // n-gram repair (a forgotten mark, ま ⇄ ゛) as without zenz, so what that found is never lost
+        val zslip = if (slipFixes && zenzSlipFixes) zenzSlipVerdict(reading, context) else null
+        val zenzRepair = zslip?.repair?.takeIf { zslip.margin <= zenzSlipShow }?.let { Candidate(it.surface, n, Candidate.Kind.WORD) }
+        val repair: Candidate? by lazy {
+            if (!slipFixes) null
+            else zenzRepair ?: slipFix(reading, wide = zslip == null && ngramWideSlips)?.let { Candidate(it.surface, n, Candidate.Kind.WORD) }
+        }
+        // zenz finds the repair far more natural than anything the typed reading converts to: it goes first
+        val repairFirst = zenzRepair != null && zslip!!.margin <= -zenzSlipFirst
         val deferredAlts = ArrayList<Candidate>()
         val tail = ArrayList<Candidate>()
         // the next-best sentence when it is nearly as likely as the lead (a likelier pick than a partial commit)
@@ -1578,9 +1713,10 @@ class Converter(
 
         // ---- 1. buckets
         val buckets: Map<Candidate.Source, Sequence<Candidate>> = mapOf(
-            S.FIRST_SENTENCE to sequence { yield(sentence(kanaFirst ?: lead)) },
-            // a ま ⇄ ゛ slip, repaired (only when it reads far better)
-            S.REPAIR to sequence { if (slipFixes) slipFix(reading)?.let { yield(Candidate(it.surface, n, Candidate.Kind.WORD)) } },
+            S.FIRST_SENTENCE to sequence { yield(if (repairFirst) repair!! else sentence(kanaFirst ?: lead)) },
+            // a slip (a forgotten mark, ま / わ ⇄ ゛, a neighbouring key), repaired (only when it reads far better);
+            // when zenz puts the repair first, the leading conversion takes its place
+            S.REPAIR to sequence { if (repairFirst) yield(sentence(kanaFirst ?: lead)) else repair?.let { yield(it) } },
             // English spelled in kana (いーえるあいふぁいぶ → eli5)
             S.LETTERS to sequence { if (spelled != null) { yield(Candidate(spelled, n, Candidate.Kind.ENGLISH)); yield(Candidate(spelled.uppercase(), n, Candidate.Kind.ENGLISH)) } },
             // what the user has picked for this exact reading before, dictionary or not

@@ -251,6 +251,56 @@ class ConverterTest {
         conv.missedMaAt = emptySet()
     }
 
+    @Test fun repairsWaDakutenSlips() {
+        conv.history.clear()
+        // わ sits right of ゛: ゛ meant, わ hit (ありかわとう → ありがとう); わ meant, ゛ hit (がいい → かわいい);
+        // ゛ did nothing after ん (かんいい → かんわいい)
+        assertTrue("ありがとう" in conv.slipReadings("ありかわとう", emptySet()))
+        assertTrue("かわいい" in conv.slipReadings("がいい", emptySet()))
+        assertTrue("かんわいい" in conv.slipReadings("かんいい", setOf(2)))
+        conv.waSlipFixes = false
+        try {
+            assertTrue("かわいい" !in conv.slipReadings("がいい", emptySet()))
+            assertTrue("いきます" in conv.slipReadings("いぎす", emptySet()))
+        } finally {
+            conv.waSlipFixes = true
+        }
+    }
+
+    @Test fun keySlipNeighbours() {
+        // the kana block: あかさ / たなは / まやら / ゛わ、 — the same flick on the key above / below / left / right
+        assertEquals("かたはや", KeySlips.neighbours('な'))
+        assertEquals("きちひ", KeySlips.neighbours('に')) // や's key has no kana on the left flick
+        assertEquals("あさまら", KeySlips.diagonals('な'))
+        assertEquals("かくけこ", KeySlips.sameKey('き'))
+        assertEquals("", KeySlips.neighbours('が'))
+    }
+
+    @Test fun repairsAKanaOnANeighbouringKey() {
+        conv.history.clear()
+        // し → き (か is left of さ, same flick): かいきゃにいく → 会社に行く; the reading as it was meant
+        assertEquals("会社に行く", conv.slipFix("かいきゃにいく")?.surface)
+        assertEquals("かいしゃにいく", conv.slipRepair("かいきゃにいく")?.reading)
+        // without zenz's verdict the bar only offers the narrow repairs, unless asked to (then second)
+        assertTrue(conv.candidates("かいきゃにいく").none { it.source == Candidate.Source.REPAIR })
+        conv.ngramWideSlips = true
+        try {
+            val cands = conv.candidates("かいきゃにいく")
+            assertEquals("会社に行く", cands[1].surface)
+            assertEquals(Candidate.Source.REPAIR, cands[1].source)
+        } finally {
+            conv.ngramWideSlips = false
+        }
+        // correctly typed text gets no repair
+        assertTrue(conv.slipFix("でんしゃにのる") == null)
+        conv.keySlipFixes = false
+        try {
+            assertTrue(conv.slipFix("かいきゃにいく") == null)
+        } finally {
+            conv.keySlipFixes = true
+        }
+    }
+
     @Test fun kanaPiecesThatAreNoWordAreNotLearned() {
         // a kana stretch over several words (a piece of an aligned sentence) teaches nothing
         assertTrue(!conv.worthLearning("をいい", "をいい"))

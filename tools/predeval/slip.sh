@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Forgotten ゛ / ゜ / 小: are the author's conversions still on top when one mark is dropped? (SlipEval.kt)
+# Slips (a forgotten ゛ / ゜ / 小, a neighbouring key, ま / わ ⇄ ゛): are the author's conversions still on top when one
+# slip is put into the reading? (SlipEval.kt; SLIP_KINDS, SLIP_DUMP, zenz with ZENZ_LIB)
 # usage: tools/predeval/slip.sh EVAL_DIR [dev|test]
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"

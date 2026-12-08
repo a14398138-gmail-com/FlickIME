@@ -261,6 +261,12 @@ class SettingsActivity : Activity() {
             setOnCheckedChangeListener { _, v -> Prefs.setNextWordParticles(this@SettingsActivity, v) }
         })
         col.addView(text("オフにすると「は」「です」「ました」などは出さず、名詞や動詞などだけを出します。", 13f))
+        col.addView(Switch(this).apply {
+            text = "隣のキーの打ち間違いも直す"
+            isChecked = Prefs.wideSlips(this@SettingsActivity)
+            setOnCheckedChangeListener { _, v -> Prefs.setWideSlips(this@SettingsActivity, v) }
+        })
+        col.addView(text("隣のキーを押した打ち間違い（ひほん→日本）や、わ・まと゛の押し違いを直した候補を、zenzが自然だと判断したときだけ2番目に出します。zenzを使っているときだけ働きます。", 13f))
         val custom = Engine.customZenz(this)
         col.addView(text(if (custom.exists()) "使用中: 読み込んだモデル（${custom.length() / 1_000_000} MB）" else "使用中: 標準のモデル（zenz-v3.2-small）", 13f))
         col.addView(button("zenzモデルを読み込む（.gguf）") {

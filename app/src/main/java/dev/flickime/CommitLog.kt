@@ -137,6 +137,9 @@ object Prefs {
     /** Next words may be particles / auxiliaries too (Converter.nextWordFilter 0; off = 1). */
     fun nextWordParticles(c: Context) = p(c).getBoolean("next_word_particles", true)
     fun setNextWordParticles(c: Context, v: Boolean) = p(c).edit().putBoolean("next_word_particles", v).apply()
+    /** zenz judges the wider slip repairs too (a neighbouring key, わ ⇄ ゛): Converter.zenzSlipFixes. */
+    fun wideSlips(c: Context) = p(c).getBoolean("wide_slips", true)
+    fun setWideSlips(c: Context, v: Boolean) = p(c).edit().putBoolean("wide_slips", v).apply()
     fun romajiInput(c: Context) = p(c).getBoolean("romaji_input", false)
     fun setRomajiInput(c: Context, v: Boolean) = p(c).edit().putBoolean("romaji_input", v).apply()
     const val DEFAULT_FLICK_DP = 22

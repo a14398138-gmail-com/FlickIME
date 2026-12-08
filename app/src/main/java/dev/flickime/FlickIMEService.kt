@@ -1295,7 +1295,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
                 val at = caret
                 val next = if (at > 0) Layouts.cycleDakuten(reading[at - 1]) else null
                 if (next != null) { reading.setCharAt(at - 1, next); liveHoldKana = false; learner.resetCompound(); refresh() }
-                // ゛ did nothing here (み, ん…): likely a ま that hit the key below it — the converter tries it
+                // ゛ did nothing here (み, ん…): likely a ま (the key above) or わ (the key to the right) — the converter tries both
                 else if (at > 0) { setMissedMa(missedMa + at); liveHoldKana = false; refresh() }
             }
             Action.ToNumber -> {
@@ -1701,6 +1701,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         val sl = segLen
         val ctx = if (privateField) "" else compositionContext
         val useZenz = Prefs.zenzEnabled(this)
+        Engine.converter?.zenzSlipFixes = Prefs.wideSlips(this)
         val pendLen = if (romajiMode && sl == 0) Romaji.trailingAsciiLen(r) else 0
         if (pendLen > 0) {
             val head = r.substring(0, r.length - pendLen)
