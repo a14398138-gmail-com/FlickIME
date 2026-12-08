@@ -1694,6 +1694,12 @@ class Converter(
      * [reorder] stops jumping it to the front (0 = off).
      */
     var reorderZenzGap = 3.0f
+    /**
+     * The same for readings of one or two kana, which are typed for many different words: a pick of the kana or of
+     * a kanji there that zenz finds clearly worse in this context than the first stays behind it (12/08 dev top1
+     * 86.1 -> 86.3%, 12/04 and both tests the same; 0.5 / 0.0 the same as 1.0, 2.0 no change).
+     */
+    var reorderZenzGapShort = System.getenv("EVAL_REORDER_ZGAP_SHORT")?.toFloat() ?: 1.0f
 
     /**
      * How far the best conversion must trail the plain kana (when the kana is the best sentence) in the
@@ -1714,11 +1720,21 @@ class Converter(
      * (two picks or more) goes to the front; a weaker pick only moves up by its weight, and one
      * already in the first three slots keeps the old jump to the front.
      */
-    internal fun historyRankKey(index: Int, score: Int): Double = when {
+    internal fun historyRankKey(index: Int, score: Int, readingLen: Int = Int.MAX_VALUE): Double = when {
         score <= 0 -> index.toDouble()
-        score >= 1800 || index <= 2 -> -1_000_000.0 - score
+        score >= 1800 -> -1_000_000.0 - score
+        // a short reading (け, なく, てん) is typed for many words: one pick moves up but stays behind the first
+        // until it is picked again (unless the first was passed over, which moves it down)
+        readingLen < historyJumpMinLen -> maxOf(index - score / 450.0, if (index == 0) 0.0 else 0.5)
+        index <= 2 -> -1_000_000.0 - score
         else -> index - score / 450.0
     }
+
+    /**
+     * Readings shorter than this need two picks before a picked candidate jumps ahead of the first. Off (1): at 3
+     * it fixed one 12/08 dev case that [reorderZenzGapShort] fixes too and lost another (2 the same as off).
+     */
+    var historyJumpMinLen = System.getenv("EVAL_HIST_MINLEN")?.toInt() ?: 1
 
     /**
      * Within each group of candidates covering the same reading length, things the user picked
@@ -1748,8 +1764,8 @@ class Converter(
                 val sc = boost(r, c.surface)
                 if (sc > 0) {
                     val cz = if (len == reading.length) zenzBySurface?.get(c.surface) else null
-                    if (cz != null && leadZenz != null && cz - leadZenz > reorderZenzGap) it.index.toDouble()
-                    else historyRankKey(it.index, sc)
+                    if (cz != null && leadZenz != null && cz - leadZenz > (if (len <= 2) reorderZenzGapShort else reorderZenzGap)) it.index.toDouble()
+                    else historyRankKey(it.index, sc, len)
                 } else it.index + (if (sc < 0) 3.5 * (-sc) / 600.0 else 0.0)
             }.map { list[it.value] }
             slots.forEachIndexed { k, slot -> out[slot] = sorted[k] }

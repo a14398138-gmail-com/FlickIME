@@ -121,6 +121,32 @@ class ConverterTest {
         assertEquals(5.0, conv.historyRankKey(5, 0), 0.0)
     }
 
+    @Test fun onePickOnAShortReadingStaysBehindTheFirst() {
+        val h = conv.history
+        val keep = conv.historyJumpMinLen
+        try {
+            h.clear()
+            conv.historyJumpMinLen = 3
+            val c0 = conv.candidates("うえ").map { it.surface }
+            h.learn("うえ", "↑") // one explicit pick
+            val held = conv.candidates("うえ").map { it.surface }
+            assertEquals(c0[0], held[0])
+            assertEquals("↑", held[1])
+            // a reading of three kana or more: one pick jumps to the front as before
+            assertTrue(conv.historyRankKey(1, 900, readingLen = 3) < -1_000_000)
+            // without the guard the one pick jumps ahead
+            conv.historyJumpMinLen = 1
+            assertEquals("↑", conv.candidates("うえ")[0].surface)
+            // picked twice: to the front
+            conv.historyJumpMinLen = 3
+            h.learn("うえ", "↑")
+            assertEquals("↑", conv.candidates("うえ")[0].surface)
+        } finally {
+            conv.historyJumpMinLen = keep
+            h.clear()
+        }
+    }
+
     @Test fun sentenceWordsAreLearnedAndUndoable() {
         // (1) words inside an accepted sentence get a light boost; (5) undo takes it back
         val h = conv.history
