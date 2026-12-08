@@ -663,27 +663,26 @@ class Converter(
     var zenzGenPenalty = -2000
 
     /**
-     * Score the whole-reading word candidates (dictionary words, English, symbols, single kanji) in the same zenz
-     * batch as the sentences, and order them by its total instead of the dictionary's cost. 0 = off (as before),
-     * 1 = zenz's NLL alone, 2 = zenz's total with the word's own n-gram cost ([zenzRerank]'s formula for sentences).
-     * 12/08 dev, zenz on (log): 1 with [zenzAllRank] 1 and [zenzAllWords] 8: one 94.8 -> 95.0%, vis 93.1 -> 93.4%,
-     * top1 86.3 -> 86.6%, tap1 1.11 -> 1.10; answers in ASCII / katakana: 2 and 3 lines better, none worse; AJIMEE,
-     * casual and the predictions the same. 2 mixes the word's unigram cost in (top1 86.1%, worse than off).
+     * The whole-reading word buckets (dictionary words, English, symbols, single kanji) follow zenz's order: the
+     * order of the one-word sentences it scored with the others, then the words it did not score, as before.
+     * 0 = off (dictionary order); 1 = zenz's NLL alone for words added to the batch ([zenzAllWords]), 2 = their own
+     * n-gram cost counts too ([zenzRerank]'s formula), 3 = the best sentence's cost stands in for theirs.
+     * Overnight loop of 12/09 (DeepSeek), re-measured on both logs (12/04, 12/08), dev and test, zenz on: with no
+     * word added to the batch ([zenzAllWords] 0, [zenzAllRank] 0) the answer is visible in the bar in 4 more rows
+     * (one +0.1 / +0.2 / +0.1 / 0 pt), first places do not move and zenz scores the same batch as before.
      */
     var zenzAll = System.getenv("EVAL_ZENZ_ALL")?.toInt() ?: 1
-    /** How many whole-reading words join the batch (they take the room of the re-conversions; at most 15 in all). */
-    var zenzAllWords = System.getenv("EVAL_ZENZ_ALL_K")?.toInt() ?: 8
     /**
-     * 1 = a word whose zenz total beats the best sentence's joins the sentence ranking (it can come first): with
-     * [zenzAll] 1 this gains three first places on 12/08 dev (top1 +0.3 pt); 0 only reorders the word buckets.
+     * How many whole-reading words the N-best lacks join the zenz batch (they take the re-conversions' room; at most
+     * 15 in all). 0 (default): none. 8 (DeepSeek's pick, with [zenzAllRank] 1 and [zenzAllKata]) gains on 12/08
+     * dev, the split it was tuned on (top1 86.3 -> 86.6%), but loses first places on the other three splits
+     * (12/04 dev 87.4 -> 86.9, 12/04 test 86.6 -> 86.3, 12/08 test 83.9 -> 83.4%; 18 first places lost, 11 won);
+     * with [zenzAllRank] 0 it still costs 3 first places, as fewer re-conversions get scored.
      */
-    var zenzAllRank = System.getenv("EVAL_ZENZ_ALL_RANK")?.toInt() ?: 1
-    /**
-     * Also score the reading written in katakana as a word (its own bucket; it is never in the N-best). With
-     * [zenzAll] 1 and [zenzAllRank] 1, 12/08 dev, zenz on (log): one 94.8 -> 95.1%, vis 93.1 -> 93.6%, top1
-     * 86.3 -> 86.6%, taps 1.11 -> 1.10; katakana answers 6 lines better, none worse; AJIMEE, casual, predictions
-     * the same.
-     */
+    var zenzAllWords = System.getenv("EVAL_ZENZ_ALL_K")?.toInt() ?: 0
+    /** 1 = a word whose zenz total beats the best sentence's joins the sentence ranking (it can come first). */
+    var zenzAllRank = System.getenv("EVAL_ZENZ_ALL_RANK")?.toInt() ?: 0
+    /** Also score the reading written in katakana as a word, when words join the batch ([zenzAllWords] > 0). */
     var zenzAllKata = (System.getenv("EVAL_ZENZ_ALL_KATA") ?: "1") != "0"
 
     /** Weight of the n-gram score (per 1000) against zenz's log-likelihood (nats). */
@@ -1892,8 +1891,7 @@ class Converter(
         val ranked = sentences(reading, context)
         // zenz's order for the whole-reading words, when it has scored them with the sentences (EVAL_ZENZ_ALL)
         val wordOrder = zenzWordOrder(reading, context)
-        fun zSorted(list: List<String>) = if (wordOrder == null) list else
-            list.withIndex().sortedBy { iv -> wordOrder[iv.value] ?: (1_000_000 + iv.index) }.map { it.value }
+        fun zSorted(list: List<String>) = zenzOrdered(list, wordOrder)
         val kata = Kana.toKatakana(reading)
         // the reading itself (plain kana) is one press of Enter away, so the first slot goes to a real
         // conversion; the kana sentence follows it (log: one-action commits 97.1 -> 97.4 dev, 97.7 -> 98.7 test)
@@ -2716,6 +2714,14 @@ class Converter(
         const val NBEST = 8
         /** zenz_jni.cpp scores at most 15 candidates in one call (MAX_SEQ 16; sequence 0 holds the prompt). */
         const val ZENZ_MAX_CANDIDATES = 15
+
+        /**
+         * [words] in the order zenz ranked them ([order]: surface -> place among everything it scored), the words
+         * it did not score after them in their own order. Null [order] (zenz has not run): [words] as they are.
+         */
+        internal fun zenzOrdered(words: List<String>, order: Map<String, Int>?): List<String> =
+            if (order == null) words
+            else words.withIndex().sortedBy { iv -> order[iv.value] ?: (1_000_000 + iv.index) }.map { it.value }
         const val NBEST_MARGIN = 5000
         const val MAX_POPS = 4000
         const val PAIR_BONUS = 800

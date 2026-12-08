@@ -708,4 +708,14 @@ class ConverterTest {
             conv.unsureGapNgram = keep
         }
     }
+
+    @Test
+    fun wordBucketsFollowZenzOrderAndKeepTheRestAfter() {
+        val words = listOf("記者", "汽車", "帰社", "貴社")
+        // zenz has not run: the dictionary order stays
+        assertEquals(words, Converter.zenzOrdered(words, null))
+        // zenz scored 貴社 best and 記者 later (among sentences it also scored); the others keep their order after
+        val order = mapOf("きしゃがきた" to 0, "貴社" to 1, "記者が来た" to 2, "記者" to 3)
+        assertEquals(listOf("貴社", "記者", "汽車", "帰社"), Converter.zenzOrdered(words, order))
+    }
 }
