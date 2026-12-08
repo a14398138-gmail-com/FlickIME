@@ -39,6 +39,8 @@ import java.nio.channels.FileChannel
 object ConvEval {
     private fun map(f: File) = RandomAccessFile(f, "r").use { it.channel.map(FileChannel.MapMode.READ_ONLY, 0, it.length()) }
 
+    val sweepGaps = System.getenv("EVAL_UNSURE_SWEEP")?.split(',')?.map { it.trim().toFloat() } ?: emptyList()
+
     val barDp = System.getenv("BAR_DP")?.toFloat() ?: 380f
 
     fun width(s: String): Float = 24f + s.sumOf { c -> (if (c.code < 0x2E80 || c in '｡'..'ﾟ') 9.5 else 17.0) }.toFloat()
@@ -77,6 +79,12 @@ object ConvEval {
         var n = 0; var kana = 0; var top1 = 0; var vis = 0; var miss = 0; var rr = 0.0; var taps = 0; var barN = 0; var ms = 0L
         /** partial commits (only the first word of what was typed was committed): how many, how many in the bar */
         var part = 0; var partVis = 0
+        /** unsure marks ([Converter.unsureSpans]) on the first candidate of whole-reading conversions: how many were
+         *  scored, marked, wrong, marked and wrong, and marked where the answer differs (loc) */
+        var uN = 0; var uMarked = 0; var uWrong = 0; var uHit = 0; var uLoc = 0
+        /** EVAL_UNSURE_SWEEP: the same counts (marked, hit, loc) for each zenz gap tried */
+        val uSweep = java.util.TreeMap<Float, IntArray>()
+        fun sweepLines() = uSweep.entries.joinToString("\n") { (g, c) -> "UNSURE set=$set split=$split gap=$g n=$uN wrong=$uWrong marked=${q(c[0], uN)} prec=${q(c[1], c[0])} rec=${q(c[1], uWrong)} loc=${q(c[2], c[1])}" }
         /** answer in the list but out of the bar, or missing: where the candidates taking the bar came from */
         val blockers = java.util.TreeMap<String, Int>()
         val detail = StringBuilder()
@@ -87,7 +95,9 @@ object ConvEval {
         fun line() = "CONVEVAL set=$set split=$split all=$all one=${pa(kana + vis)} taps=${"%.2f".format(taps.toDouble() / maxOf(all, 1))} " +
             "| conv n=$n vis=${p(vis)} top1=${p(top1)} mrr=${"%.3f".format(rr / maxOf(n, 1))} miss=${p(miss)} barN=${"%.1f".format(barN.toDouble() / maxOf(n, 1))} " +
             "zenz=${if (System.getenv("ZENZ_LIB").isNullOrEmpty()) "off" else "on"} ms/item=${ms / maxOf(n, 1)}" +
-            (if (part > 0) " | part n=$part vis=${"%.1f".format(100.0 * partVis / part)}%" else "")
+            (if (part > 0) " | part n=$part vis=${"%.1f".format(100.0 * partVis / part)}%" else "") +
+            (if (uN > 0) " | unsure n=$uN marked=${q(uMarked, uN)} prec=${q(uHit, uMarked)} rec=${q(uHit, uWrong)} loc=${q(uLoc, uHit)}" else "")
+        private fun q(a: Int, b: Int) = "%.1f%%".format(100.0 * a / maxOf(b, 1))
         private fun p(a: Int) = "%.1f%%".format(100.0 * a / maxOf(n, 1))
         private fun pa(a: Int) = "%.1f%%".format(100.0 * a / maxOf(all, 1))
     }
@@ -121,9 +131,41 @@ object ConvEval {
         if (idx < 0 || idx >= bar) for (c in cands.take(bar)) { val k = c.source?.name ?: "-"; s.blockers[k] = (s.blockers[k] ?: 0) + 1 }
         if (idx == 0) s.top1++
         if (idx >= 0) s.rr += 1.0 / (idx + 1)
+        // would the first candidate have been marked unsure, and was the mark where it went wrong?
+        val first = cands.firstOrNull()
+        val spans = if (!partial && first != null && first.consumed == reading.length) conv.unsureSpans(reading, first.surface, ctx) else null
+        if (spans != null) {
+            s.uN++
+            if (idx != 0) s.uWrong++
+            if (spans.isNotEmpty()) {
+                s.uMarked++
+                if (idx != 0) { s.uHit++; if (covers(spans, first!!.surface, answers.first())) s.uLoc++ }
+            }
+            for (g in sweepGaps) {
+                val keep = conv.unsureGapZenz
+                conv.unsureGapZenz = g
+                val sp = conv.unsureSpans(reading, first!!.surface, ctx)
+                conv.unsureGapZenz = keep
+                val c = s.uSweep.getOrPut(g) { IntArray(3) }
+                if (sp.isNotEmpty()) { c[0]++; if (idx != 0) { c[1]++; if (covers(sp, first.surface, answers.first())) c[2]++ } }
+            }
+        }
         s.detail.append("$id\t${if (partial) "$reading<$typed" else reading}\t${answers.first()}\trank=${if (idx < 0) "-" else (idx + 1).toString()}\tbar=$bar\t" +
-            cands.take(8).joinToString(" | ") { "${it.surface}[${it.source ?: "-"}]" } + "\n")
+            cands.take(8).joinToString(" | ") { "${it.surface}[${it.source ?: "-"}]" } +
+            (if (!spans.isNullOrEmpty()) "\tunsure=" + spans.joinToString(",") { "${it.first}-${it.last}" } else "") + "\n")
         return cands
+    }
+
+    /** Does the stretch of [shown] that differs from [answer] (after their shared start and end) lie inside [spans]? */
+    fun covers(spans: List<IntRange>, shown: String, answer: String): Boolean {
+        var pre = 0
+        while (pre < shown.length && pre < answer.length && shown[pre] == answer[pre]) pre++
+        var suf = 0
+        while (suf < shown.length - pre && suf < answer.length - pre && shown[shown.length - 1 - suf] == answer[answer.length - 1 - suf]) suf++
+        val end = shown.length - suf
+        val lo = spans.minOf { it.first }
+        val hi = spans.maxOf { it.last } + 1
+        return lo <= pre && end <= hi
     }
 
     /** The author's log: replay + learn (using [EvalLog.ReplayLearner], same as the app), score [split]. */
@@ -164,5 +206,6 @@ object ConvEval {
         args.getOrNull(4)?.let { File(it).writeText(s.detail.toString()) }
         println(s.line())
         println(s.blockLine())
+        if (s.uSweep.isNotEmpty()) println(s.sweepLines())
     }
 }

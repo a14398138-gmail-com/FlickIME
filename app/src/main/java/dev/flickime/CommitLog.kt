@@ -143,6 +143,8 @@ object Prefs {
     /** A held / slid ⌫ stops for a moment in front of 、。 and where the composition ends (KeyboardView.HIT_STOP_MS). */
     fun deleteHitStop(c: Context) = p(c).getBoolean("delete_hit_stop", true)
     fun setDeleteHitStop(c: Context, v: Boolean) = p(c).edit().putBoolean("delete_hit_stop", v).apply()
+    fun markUnsure(c: Context) = p(c).getBoolean("mark_unsure", true)
+    fun setMarkUnsure(c: Context, v: Boolean) = p(c).edit().putBoolean("mark_unsure", v).apply()
     fun romajiInput(c: Context) = p(c).getBoolean("romaji_input", false)
     fun setRomajiInput(c: Context, v: Boolean) = p(c).edit().putBoolean("romaji_input", v).apply()
     const val DEFAULT_FLICK_DP = 22

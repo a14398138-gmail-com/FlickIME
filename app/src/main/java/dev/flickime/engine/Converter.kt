@@ -14,7 +14,7 @@ class Converter(
 ) {
     /** Kana numbers become digit nodes in the lattice ([JaNumbers]); cost = numberCost + numberCostPerChar per kana. */
     var numbers = true
-    var numberCost = 4000
+    var numberCost = System.getenv("EVAL_NUMBER_COST")?.toInt() ?: 4000
     var numberCostPerChar = 0
 
     /** Cost of a bare one-kana node that keeps the lattice connected (tuning knob). */
@@ -1809,17 +1809,6 @@ class Converter(
         val tails = if (tailPredictions) tailCompletions(reading, context) else emptyList()
         val preds = predictions(reading, context, 4, tails)
 
-        // an alternative that only re-spells one-kana pieces of a sentence already shown (a particle / auxiliary
-        // turned into a single kanji or katakana) is n-gram noise: it is skipped so the slots go to real variants
-        fun trivialVariant(a: List<Pair<Int, String>>, b: List<Pair<Int, String>>): Boolean {
-            if (a.size != b.size) return false
-            var diff = false
-            for (i in a.indices) {
-                if (a[i].first != b[i].first) return false
-                if (a[i].second != b[i].second) { if (a[i].first != 1) return false; diff = true }
-            }
-            return diff
-        }
         // dictionary words the language model never saw are rarely what is being typed
         fun plausible(p: Candidate): Boolean {
             val fr = p.fullReading!!
@@ -2266,6 +2255,84 @@ class Converter(
     private fun closeRunnerUp(best: Sentence, second: Sentence): Boolean =
         if (!best.zenz.isNaN() && !second.zenz.isNaN()) second.zenz - best.zenz < runnerUpGapZenz
         else second.score - best.score < runnerUpGapNgram
+
+    /**
+     * An alternative that only re-spells one-kana pieces of a sentence already shown (a particle / auxiliary turned
+     * into a single kanji or katakana) is n-gram noise: [candidates] skips it so the slots go to real variants, and
+     * [unsureSpans] does not count it as a doubt.
+     */
+    private fun trivialVariant(a: List<Pair<Int, String>>, b: List<Pair<Int, String>>): Boolean {
+        if (a.size != b.size) return false
+        var diff = false
+        for (i in a.indices) {
+            if (a[i].first != b[i].first) return false
+            if (a[i].second != b[i].second) { if (a[i].first != 1) return false; diff = true }
+        }
+        return diff
+    }
+
+    /**
+     * How close (zenz total, or n-gram cost when zenz has not ranked the reading) another sentence has to come for
+     * the first conversion to count as unsure where the two differ ([unsureSpans]).
+     */
+    var unsureGapZenz = System.getenv("EVAL_UNSURE_GAP")?.toFloat() ?: 1.0f
+    var unsureGapNgram = System.getenv("EVAL_UNSURE_GAP_NGRAM")?.toInt() ?: 300
+    /** At most this many rivals are compared (the closest ones). */
+    var unsureRivals = 2
+
+    /**
+     * The parts of [shown] (the conversion shown first for the whole of [reading]) that a nearly-as-likely sentence
+     * writes differently: worth a second look before committing. Ranges index [shown]; adjacent words are merged.
+     * Empty when [shown] is not one of the ranked sentences (a repair, a learned pick, the kana), when nothing comes
+     * within [unsureGapZenz] / [unsureGapNgram], and for rivals that only re-spell one-kana words.
+     */
+    @Synchronized fun unsureSpans(reading: String, shown: String, context: String = ""): List<IntRange> {
+        if (reading.length < 2) return emptyList()
+        val ranked = sentences(reading, context)
+        val me = ranked.firstOrNull { it.surface == shown } ?: return emptyList()
+        if (shown == reading || me.segments.isEmpty()) return emptyList()
+        val kata = Kana.toKatakana(reading)
+        val zenzRanked = !me.zenz.isNaN()
+        fun gap(o: Sentence) = if (zenzRanked && !o.zenz.isNaN()) o.zenz - me.zenz else (o.score - me.score).toFloat()
+        val limit = if (zenzRanked) unsureGapZenz else unsureGapNgram.toFloat()
+        val rivals = ranked.asSequence()
+            .filter { it !== me && it.surface != shown && it.surface != reading && it.surface != kata && !trivialVariant(me.segments, it.segments) }
+            .filter { gap(it) < limit }
+            .sortedBy { gap(it) }
+            .take(unsureRivals).toList()
+        if (rivals.isEmpty()) return emptyList()
+        // each word of [shown] that a rival writes the same way at the same place is sure
+        val unsure = BooleanArray(me.segments.size)
+        for (o in rivals) {
+            val same = HashSet<Triple<Int, Int, String>>()
+            var off = 0
+            for ((len, w) in o.segments) { same.add(Triple(off, len, w)); off += len }
+            // only what differs from this rival's text: shared leading / trailing characters stay sure
+            var pre = 0
+            while (pre < shown.length && pre < o.surface.length && shown[pre] == o.surface[pre]) pre++
+            var suf = 0
+            while (suf < shown.length - pre && suf < o.surface.length - pre && shown[shown.length - 1 - suf] == o.surface[o.surface.length - 1 - suf]) suf++
+            off = 0
+            var at = 0
+            for ((i, seg) in me.segments.withIndex()) {
+                val (len, w) = seg
+                val end = at + w.length
+                if (Triple(off, len, w) !in same && end > pre && at < shown.length - suf) unsure[i] = true
+                off += len; at = end
+            }
+        }
+        val out = ArrayList<IntRange>()
+        var at = 0
+        for ((i, seg) in me.segments.withIndex()) {
+            val end = at + seg.second.length
+            if (unsure[i] && end > at) {
+                val last = out.lastOrNull()
+                if (last != null && last.last + 1 == at) out[out.size - 1] = last.first until end else out.add(at until end)
+            }
+            at = end
+        }
+        return out
+    }
 
     var predictionsFirst = true
     var altSkip = true

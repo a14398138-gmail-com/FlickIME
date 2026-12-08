@@ -6,22 +6,23 @@
 - Read [AGENTS.md](AGENTS.md) and [docs/HANDOFF.md](docs/HANDOFF.md) first for project architecture, conventions, evaluation scripts, and release history.
 - If `CLAUDE.local.md` exists in the repo root (gitignored), read it for this machine's Windows paths, keystore details, and APK delivery steps.
 
-## Current State (`main` @ v1.42)
+## Current State (`main` @ v1.43)
 - Single-user Android Japanese flick IME (target device: POCO F7).
 - Pure Kotlin conversion/glide engine lives under `app/src/main/java/dev/flickime/engine/`; UI/IME service lives under `app/src/main/java/dev/flickime/`.
-- Unit tests (`testDebugUnitTest`): 132 tests (122 passed, 10 host-gated `ZenzTest` skips when `ZENZ_LIB` / `ZENZ_MODEL` are unset, 0 failures).
+- Unit tests (`testDebugUnitTest`): 133 tests (123 passed, 10 host-gated `ZenzTest` skips when `ZENZ_LIB` / `ZENZ_MODEL` are unset, 0 failures).
 - v1.37 added next-word (zero query) predictions after a commit: `UserHistory` `nexts` table (separate from conversion `pairs`), `Converter.nextWords`, `PredEval` zero-query taps (`zq=`). v1.38 offers particles / auxiliaries as next words too (`nextWordFilter = 0`; setting `next_word_particles` switches back to 1).
 - v1.39 repairs a kana typed on a neighbouring key (same flick, `KeySlips`) and わ ⇄ ゛ slips, and lets zenz judge slip repairs with the reading as it was meant (`Converter.zenzSlipShow = -1` second place, `zenzSlipFirst = 3` first place; narrow n-gram repairs stay as before). Measure with `tools/predeval/slip.sh` (`SLIP_KINDS`, `SLIP_DUMP`).
 - v1.40 lets zenz choose among the best 3 slip repairs (`Converter.zenzSlipCandidates`) and also repairs another flick of the same key (`flickSlipPenalty = 2000`, zenz verdict only). The last committed word as the n-gram's left context (`Converter.leftWord`, `leftContext`) is wired up but off: no gain with zenz. `SLIP_DUMP` lines carry each repair's kind for offline sweeps. It also fixes the missed-゛ position shifting past text typed after it (`Converter.missedAfterEdit`) and clears the slip-repair caches when the history changes.
 - v1.41 (editing): a held / slid ⌫ pauses (`KeyboardView.HIT_STOP_MS`) in front of 、。「」 etc. and where the composition ends (`DeleteStops`, `Prefs.deleteHitStop`); ⌫ flicked up deletes back to the previous stop, ◀▶ flicked up jump to it (`Action.DeleteToStop` / `JumpLeft` / `JumpRight`); a run that deleted 4+ committed chars offers 元に戻す (`CorrectionTracker.abandonRun`). 「」 typed for a kana next to や are repaired (`KeySlips`, `Converter.bracketSlipFixes`; だ」が → 誰が). When the app ends our composition itself (its own suggestion tapped), the IME stops writing it back (`FlickIMEService.compositionTaken`). zenz next-kana input prediction was measured (`tools/predeval/zpred.sh`) and not adopted.
 - v1.42: the rainbow composing text only animates for `RAINBOW_ANIM_MS` after a key (each tick rewrote the text, and YouTube Music's search suggestions redrew under the finger, so taps were lost). HANDOFF 1.42 has a breakdown of where conversions still fail (12/04 / 12/08 dev) and the improvement ideas drawn from it.
+- v1.43: the live conversion tints the words a nearly-as-likely sentence writes differently (`Converter.unsureSpans`, `unsureGapZenz = 1.0`, `Prefs.markUnsure`; ConvEval prints `unsure` precision / recall, `EVAL_UNSURE_SWEEP`). The log gains `touches` (key offsets + flick direction), `context_long` (80 chars) and `unsure`. Katakana-in-bar, digit cost (`EVAL_NUMBER_COST`), homophone context learning and chip-width capping were measured and dropped (HANDOFF 1.43). Savant / DeepSeek reviewed a masked failure set (`out/failset_masked.tsv`, never commit).
 - **Romaji keyboard (`Prefs.romajiInput` / `Layouts.romaji`) is frozen** per user request (keep off by default; do not extend unless asked).
 
 ## Core Workflow & Rules
 - Reply concisely in Japanese; lead with conclusions and use plain explanations.
 - Standard delivery workflow per feature/fix:
   1. Implement change and add unit tests under `app/src/test/java/dev/flickime/`.
-  2. Bump `versionCode` and `versionName` in `app/build.gradle.kts` (currently `142` / `"1.42"`).
+  2. Bump `versionCode` and `versionName` in `app/build.gradle.kts` (currently `143` / `"1.43"`).
   3. Run unit tests + debug APK build (`testDebugUnitTest assembleDebug`).
   4. Sign APK with the shared debug keystore and deliver to the user's APK folder (never overwrite `%USERPROFILE%\.android\debug.keystore`).
   5. Write commit message in English with a `Co-Authored-By:` trailer, and push to `origin/main` (run `git pull --rebase` first if needed).

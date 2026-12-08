@@ -640,4 +640,23 @@ class ConverterTest {
             conv.nbestKeep = Converter.NBEST
         }
     }
+
+    @Test fun unsureSpansMarkOnlyTheWordThatDiffers() {
+        val keep = conv.unsureGapNgram
+        try {
+            val shown = conv.sentences("きかいを").first { it.surface != "きかいを" }.surface
+            // every other sentence counts as close: only the word they spell differently is marked, not を
+            conv.unsureGapNgram = 1_000_000
+            assertEquals(listOf(0..1), conv.unsureSpans("きかいを", shown))
+            // nothing close: no mark
+            conv.unsureGapNgram = 0
+            assertEquals(emptyList<IntRange>(), conv.unsureSpans("きかいを", shown))
+            // the kana itself, or text that is not one of the ranked sentences (a repair, a learned pick): no mark
+            conv.unsureGapNgram = 1_000_000
+            assertEquals(emptyList<IntRange>(), conv.unsureSpans("きかいを", "きかいを"))
+            assertEquals(emptyList<IntRange>(), conv.unsureSpans("きかいを", "全然違う"))
+        } finally {
+            conv.unsureGapNgram = keep
+        }
+    }
 }

@@ -1000,6 +1000,19 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         bsStopAhead = DeleteStops.pausesAfter(before)
     }
 
+    /**
+     * Where each key of this composition was touched (KeyboardView.Listener.onKeyTouch): "か:12,-30,0 " per key =
+     * the text, the offset from the key's centre in hundredths of its width / height, the flick direction. Logged
+     * with commits and compose_delete lines for a touch model later (not used yet); cleared when the composition ends.
+     */
+    private val touchLog = StringBuilder()
+    private var touchKeys = 0
+    private var pendingTouch: String? = null
+    override fun onKeyTouch(dx: Float, dy: Float, dir: Int) {
+        pendingTouch = "${Math.round(dx * 100)},${Math.round(dy * 100)},$dir"
+    }
+    private fun clearTouches() { touchLog.setLength(0); touchKeys = 0 }
+
     private var bsBefore: String? = null
     private var bsDeleted = StringBuilder()
     private var bsCount = 0
@@ -1015,7 +1028,8 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
             .put("after", after)
             .put("deleted", bsDeleted.toString())
             .put("count", bsCount)
-            .put("cleared", after.isEmpty()))
+            .put("cleared", after.isEmpty())
+            .apply { if (touchLog.isNotEmpty()) put("touches", touchLog.toString().trimEnd()) })
         bsBefore = null; bsDeleted.setLength(0); bsCount = 0
     }
 
@@ -1147,6 +1161,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         cursorSliding = false
         liveHoldKana = false
         hitStopOn = Prefs.deleteHitStop(this)
+        markUnsure = Prefs.markUnsure(this)
         lastCandStart = -1; editorShowsComposing = false
         bsRunOn = false; bsRunText.setLength(0); bsStopAhead = false
         super.onStartInputView(info, restarting)
@@ -1227,6 +1242,8 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
 
     override fun onText(text: String) {
         keyPressed()
+        val touch = pendingTouch
+        pendingTouch = null
         flushComposeDelete()
         notice(null)
         clearNextWords()
@@ -1234,6 +1251,10 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         learner.corrections.endRun()
         cursorMover.reset()
         if (compositionTaken() || cursorLeftComposition()) dropComposition()
+        if (touch != null && mode == Mode.KANA && !privateField && touchKeys < TOUCH_LOG_KEYS) {
+            touchLog.append(text).append(':').append(touch).append(' ')
+            touchKeys++
+        }
         if (mode == Mode.ALPHA) english.trackTyped(text)
         if (mode != Mode.KANA) {
             currentInputConnection?.commitText(text, 1)
@@ -1552,6 +1573,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         reading.setLength(0); candidates = emptyList(); selected = -1; setMissedMa(emptySet())
         shownComposing = ""; cur = -1; composeStart = -1
         learner.resetCompound(); learner.clearPairs()
+        clearTouches()
         if (::keyboard.isInitialized) keyboard.composing = false
         if (::candRow.isInitialized) renderCandidates()
     }
@@ -1570,6 +1592,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         cur = -1; composeStart = -1
         learner.resetCompound()
         learner.clearPairs()
+        clearTouches()
         if (::keyboard.isInitialized) keyboard.composing = false
         if (::candRow.isInitialized) renderCandidates()
     }
@@ -1582,6 +1605,9 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
     private var liveSegLen = -1
     private var cursorSliding = false
     private var liveHoldKana = false
+    /** Where the live conversion (whole reading, zenz-ranked) may be wrong: ranges of its surface, drawn tinted. */
+    private var liveUnsure: List<IntRange> = emptyList()
+    private var markUnsure = true
     private var pendingZenzTask: Runnable? = null
 
     private fun clearLive() {
@@ -1590,6 +1616,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         liveSplitLeft = -1
         liveSegLen = -1
         liveHoldKana = false
+        liveUnsure = emptyList()
     }
 
     override fun onCursorSlide(active: Boolean) {
@@ -1651,6 +1678,12 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         if (highlightEnd in 1 until t.length) setSpan(android.text.style.BackgroundColorSpan(Color.argb(90, 90, 140, 240)), 0, highlightEnd, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
     }
 
+    private fun tintUnsure(t: CharSequence, spans: List<IntRange>): CharSequence {
+        if (spans.isEmpty() || t !is android.text.Spannable) return t
+        for (r in spans) t.setSpan(android.text.style.BackgroundColorSpan(UNSURE_TINT), r.first, r.last + 1, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        return t
+    }
+
     /** [tick]: only the rainbow's colours changed; not an edit (taps inside the text right after it still count). */
     private fun showComposing(tick: Boolean = false) {
         if (::keyboard.isInitialized) keyboard.composing = reading.isNotEmpty()
@@ -1669,9 +1702,12 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         } else ""
         val liveHighlightEnd = if (useLiveDisplay && selected < 0 && segLen in 1 until r.length &&
             liveExact && liveSplitLeft in 1 until liveText.length) liveSplitLeft else 0
+        // the parts the next-best sentence writes differently: a light amber behind them (whole reading only)
+        val unsure = if (useLiveDisplay && selected < 0 && liveExact && segLen == 0 && liveText == liveCandidate?.surface)
+            liveUnsure.filter { it.first >= 0 && it.last < liveText.length } else emptyList()
         val text: CharSequence = if (rainbow && selected < 0 && reading.isNotEmpty()) {
             main.postDelayed(rainbowTick, 70)
-            rainbowText(if (useLiveDisplay) liveText else r, if (useLiveDisplay) liveHighlightEnd else segLen)
+            tintUnsure(rainbowText(if (useLiveDisplay) liveText else r, if (useLiveDisplay) liveHighlightEnd else segLen), unsure)
         } else if (selected >= 0) {
             val c = candidates[selected]
             c.surface + reading.substring(c.consumed)
@@ -1681,6 +1717,10 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
                     setSpan(android.text.style.BackgroundColorSpan(Color.argb(90, 90, 140, 240)), 0, liveHighlightEnd, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                     setSpan(android.text.style.UnderlineSpan(), 0, length, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                 }
+            } else if (unsure.isNotEmpty()) {
+                tintUnsure(android.text.SpannableString(liveText).apply {
+                    setSpan(android.text.style.UnderlineSpan(), 0, length, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                }, unsure)
             } else liveText
         } else if (segLen in 1 until reading.length) {
             // highlight the segment being converted
@@ -1954,6 +1994,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
             var splitLeft = -1
             var needsZenz = false
             var hasZenz = false
+            var unsure = emptyList<IntRange>()
             val cands = runCatching {
                 val conv = Engine.get(applicationContext)
                 hasZenz = conv.zenz != null
@@ -1976,6 +2017,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
                     liveCand = Converter.pickLiveCandidate(filtered, r.length)
                     val ranked = r.length < 2 || conv.zenzRanked(r, ctx)
                     needsZenz = useZenz && hasZenz && !ranked
+                    unsure = unsureOf(conv, r, ctx, liveCand, ranked && hasZenz)
                     engine = if (r.length >= 2 && ranked) "zenz" else "ngram"
                     filtered
                 }
@@ -1993,12 +2035,18 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
                 liveCandidate = liveCand
                 liveSplitLeft = splitLeft
                 liveSegLen = sl
+                liveUnsure = unsure
                 if (!cursorSliding && !liveHoldKana) showComposing()
                 renderCandidates()
                 if (!cursorSliding && needsZenz && selected < 0) scheduleLiveZenz(my, r, sl, ctx)
             }
         }
     }
+
+    /** [Converter.unsureSpans] of the live candidate, once zenz has ranked the whole reading (n-gram alone flickers). */
+    private fun unsureOf(conv: Converter, r: String, ctx: String, live: Candidate?, ranked: Boolean): List<IntRange> =
+        if (!markUnsure || !ranked || live == null || live.consumed != r.length || r.length < 2) emptyList()
+        else runCatching { conv.unsureSpans(r, live.surface, ctx) }.getOrDefault(emptyList())
 
     private fun scheduleLiveZenz(my: Int, r: String, sl: Int, ctx: String) {
         pendingZenzTask?.let { main.removeCallbacks(it); pendingZenzTask = null }
@@ -2009,6 +2057,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
                 if (my != seq || cursorSliding) return@execute
                 var liveCand2: Candidate? = null
                 var splitLeft2 = -1
+                var unsure2 = emptyList<IntRange>()
                 val cands2 = runCatching {
                     val conv = Engine.get(applicationContext)
                     if (conv.zenz == null) return@execute
@@ -2036,19 +2085,22 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
                         val filtered2 = conv.candidates(r, ctx)
                             .filter { it.kind != Candidate.Kind.SYMBOL || !isEmojiLike(it.surface) || drawable(it.surface) }
                         liveCand2 = Converter.pickLiveCandidate(filtered2, r.length)
+                        unsure2 = unsureOf(conv, r, ctx, liveCand2, true)
                         filtered2
                     }
                 }.getOrNull() ?: return@execute
                 main.post {
                     if (my != seq || selected >= 0 || cursorSliding) return@post
                     if (compositionTaken()) { dropComposition(); return@post }
-                    val changed = liveCand2?.surface != liveCandidate?.surface || splitLeft2 != liveSplitLeft || liveSegLen != sl
+                    val changed = liveCand2?.surface != liveCandidate?.surface || splitLeft2 != liveSplitLeft || liveSegLen != sl ||
+                        unsure2 != liveUnsure
                     candidates = cands2
                     candidatesEngine = "zenz"
                     liveReading = r
                     liveCandidate = liveCand2
                     liveSplitLeft = splitLeft2
                     liveSegLen = sl
+                    liveUnsure = unsure2
                     if (changed && !liveHoldKana) showComposing()
                     renderCandidates()
                 }
@@ -2117,7 +2169,12 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         val full = reading.toString()
         val consumedReading = full.substring(0, c.consumed)
         learner.corrections.endRun()
-        val before = ic.getTextBeforeCursor(40, 0)?.toString().orEmpty()
+        // 80 characters are logged (context_long) to try longer zenz contexts later; the engine is given 40
+        val beforeLong = ic.getTextBeforeCursor(80, 0)?.toString().orEmpty()
+        val before = beforeLong.takeLast(40)
+        // the unsure marks the first conversion showed when this was committed (their precision can be read off the log)
+        val unsureShown = if (liveCandidate != null && liveReading == full && liveSegLen == 0 && liveUnsure.isNotEmpty())
+            liveCandidate!!.surface + "@" + liveUnsure.joinToString(",") { "${it.first}-${it.last}" } else null
         // a next word picked before anything was typed: what it follows is the text right before it
         val nextWord = full.isEmpty()
         if (nextWord) compositionContext = before
@@ -2145,6 +2202,9 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
                     .put("top", top ?: JSONObject.NULL)
                     .put("full_reading", full)
                     .put("context_before", before)
+                if (beforeLong.length > before.length) ev.put("context_long", beforeLong)
+                if (touchLog.isNotEmpty()) ev.put("touches", touchLog.toString().trimEnd())
+                unsureShown?.let { ev.put("unsure", it) }
                 c.segments?.let { segs -> ev.put("segments", org.json.JSONArray(segs.map { it.second })) }
                 c.fullReading?.let { ev.put("predicted_reading", it) }
                 if (nextWord) ev.put("next_word", true)
@@ -2162,7 +2222,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         selected = -1
         if (reading.isNotEmpty()) captureContext()
         keyboard.composing = reading.isNotEmpty()
-        if (reading.isEmpty()) learner.compositionDone(entry)
+        if (reading.isEmpty()) { learner.compositionDone(entry); clearTouches() }
         if (reading.isNotEmpty()) refresh() else {
             // what the bar offers next follows the text up to and including this commit
             val after = (compositionContext + c.surface).takeLast(40)
@@ -2231,6 +2291,10 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         private const val UNDO_DELETE_MIN = 4
         /** How long after our last write an editor showing no composing region means the app ended it. */
         private const val TAKEN_AFTER_MS = 300L
+        /** Behind the parts of the live conversion that may be wrong ([Converter.unsureSpans]). */
+        val UNSURE_TINT = Color.argb(80, 255, 170, 0)
+        /** At most this many key touches are kept per composition for the log. */
+        const val TOUCH_LOG_KEYS = 80
         /** How long the rainbow keeps moving after the last key. */
         private const val RAINBOW_ANIM_MS = 1000L
         private const val UNDO_CHECK_CHARS = 32

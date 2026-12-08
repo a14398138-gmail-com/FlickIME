@@ -29,6 +29,12 @@ class KeyboardView(context: Context, private val listener: Listener, private val
         fun onBackspaceRun(active: Boolean) {}
         /** Asked after each ⌫ of a held or slid ⌫: pause here (the next character is a 、。 or committed text)? */
         fun backspaceStop(): Boolean = false
+        /**
+         * Right before [onText] for a kana / letter key: where the finger went down on the key, relative to its centre
+         * in key widths / heights (-0.5..0.5 on the key), and the flick direction (0 tap, 1 left, 2 up, 3 right, 4 down).
+         * Only logged for now: a touch model for slip repairs could use it later.
+         */
+        fun onKeyTouch(dx: Float, dy: Float, dir: Int) {}
         fun onGlide(path: List<GlideDecoder.P>, centers: Map<Char, GlideDecoder.P>, keyWidth: Float, keyHeight: Float)
     }
 
@@ -700,6 +706,8 @@ class KeyboardView(context: Context, private val listener: Listener, private val
         when (k.action) {
             Action.Input -> {
                 val s = out(k, k.flicks.getOrNull(dir) ?: k.flicks[0]) ?: return
+                val r = rectOf(k)
+                if (r.width() > 0f && r.height() > 0f) listener.onKeyTouch((downX - r.centerX()) / r.width(), (downY - r.centerY()) / r.height(), dir)
                 listener.onText(s)
                 if (shift == 1) shift = 0
             }

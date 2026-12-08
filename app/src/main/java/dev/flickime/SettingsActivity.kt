@@ -256,6 +256,12 @@ class SettingsActivity : Activity() {
         })
         col.addView(text("打鍵中はn-gramで即時変換し、手が止まるとzenzで自然な表現に整えます。未確定中の削除・途中タップ・スペースキーの左右スライドでひらがな表示に戻り、次の入力や指を離したタイミングで再変換します。", 13f))
         col.addView(Switch(this).apply {
+            text = "自信のない部分に色を付ける"
+            isChecked = Prefs.markUnsure(this@SettingsActivity)
+            setOnCheckedChangeListener { _, v -> Prefs.setMarkUnsure(this@SettingsActivity, v) }
+        })
+        col.addView(text("ライブ変換で、2番目の候補とほぼ同じくらいありえて書き方が違う部分の背景を薄いオレンジにします（zenzで整えたあと、読み全体のときだけ）。確定する前に見直す目安です。", 13f))
+        col.addView(Switch(this).apply {
             text = "確定した直後に次の語を予測する"
             isChecked = Prefs.nextWordPrediction(this@SettingsActivity)
             setOnCheckedChangeListener { _, v -> Prefs.setNextWordPrediction(this@SettingsActivity, v) }
