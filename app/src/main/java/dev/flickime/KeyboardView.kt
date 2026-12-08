@@ -162,7 +162,13 @@ class KeyboardView(context: Context, private val listener: Listener, private val
         val base = if (landscape) minOf(width.toFloat(), 460 * dp) else width.toFloat()
         base * (padParams.widthPct / 100f)
     } else width.toFloat()
-    private val contentLeft get() = (width - contentWidth) / 2
+    private val contentLeft get() = if (!layout.qwerty && floatScale == 0f) {
+        when (padParams.align) {
+            PadParams.ALIGN_LEFT -> 0f
+            PadParams.ALIGN_RIGHT -> width - contentWidth
+            else -> (width - contentWidth) / 2f
+        }
+    } else (width - contentWidth) / 2f
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val w = MeasureSpec.getSize(widthMeasureSpec)
@@ -197,7 +203,7 @@ class KeyboardView(context: Context, private val listener: Listener, private val
         val cw = contentWidth - 2 * edgePad; val cl = contentLeft + edgePad
         cachedRects = Array(keys.size) { i ->
             val k = keys[i]
-            val (kx, kw) = if (k.col12 in 0..4) padParams.colBounds(k.col12) else (k.x to k.w)
+            val (kx, kw) = if (k.col12 in 0..4) padParams.keyBounds12(k.col12, k.row, k.action) else (k.x to k.w)
             RectF(cl + kx * cw + mH, k.row * rh + mV, cl + (kx + kw) * cw - mH, (k.row + k.rowSpan) * rh - mV)
         }
         cachedLayout = layout; cachedW = width; cachedH = height; cachedFloatScale = floatScale; cachedLand = land; cachedPadParams = padParams
@@ -214,7 +220,7 @@ class KeyboardView(context: Context, private val listener: Listener, private val
         val mH = (if (layout.qwerty) 2.5f else 2.2f * g) * dp
         val mV = (if (layout.glide) 2.5f else if (layout.qwerty) 3f else 2.6f * g) * dp
         val cw = contentWidth - 2 * edgePad; val cl = contentLeft + edgePad
-        val (kx, kw) = if (k.col12 in 0..4) padParams.colBounds(k.col12) else (k.x to k.w)
+        val (kx, kw) = if (k.col12 in 0..4) padParams.keyBounds12(k.col12, k.row, k.action) else (k.x to k.w)
         return RectF(cl + kx * cw + mH, k.row * rh + mV, cl + (kx + kw) * cw - mH, (k.row + k.rowSpan) * rh - mV)
     }
 
@@ -338,7 +344,8 @@ class KeyboardView(context: Context, private val listener: Listener, private val
         val dx = curX - downX; val dy = curY - downY
         val dist = kotlin.math.sqrt(dx * dx + dy * dy)
         val pull = (dist / (r.width() * 1.2f)).coerceIn(0f, 1f)
-        val bx = cx + vx * (gapX + pull * rad * 0.35f)
+        val padX = rad * 1.12f + 2 * dp
+        val bx = (cx + vx * (gapX + pull * rad * 0.35f)).coerceIn(padX, maxOf(padX, width - padX))
         val by = maxOf(minY, cy + vy * (gapY + pull * rad * 0.35f))
         bubblePaint.color = theme.popupFill
         // the stretched "neck" between the key and the bubble

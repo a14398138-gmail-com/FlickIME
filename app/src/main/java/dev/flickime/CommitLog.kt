@@ -87,6 +87,8 @@ object Prefs {
         sidePermille = p(c).getInt("pad_side_permille", 205),
         gapPct = p(c).getInt("pad_gap_pct", 100),
         stripExtraDp = p(c).getInt("pad_strip_extra_dp", 14),
+        handMode = p(c).getInt("pad_hand_mode", PadParams.HAND_STANDARD),
+        align = p(c).getInt("pad_align", PadParams.ALIGN_CENTER),
     ).clamped()
     fun setPadParams(c: Context, v: PadParams) {
         val q = v.clamped()
@@ -96,6 +98,8 @@ object Prefs {
             .putInt("pad_side_permille", q.sidePermille)
             .putInt("pad_gap_pct", q.gapPct)
             .putInt("pad_strip_extra_dp", q.stripExtraDp)
+            .putInt("pad_hand_mode", q.handMode)
+            .putInt("pad_align", q.align)
             .apply()
     }
     fun loggingEnabled(c: Context) = p(c).getBoolean("logging", true)

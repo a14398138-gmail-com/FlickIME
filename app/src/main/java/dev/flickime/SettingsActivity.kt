@@ -138,10 +138,54 @@ class SettingsActivity : Activity() {
         col.addView(text("日本語キーボードを10列のローマ字配列に切り替えます（英字キーボードはそのまま）。q〜pの長押しで数字を入力できます。", 13f))
         col.addView(EditText(this).apply { hint = "ここで試し打ち" })
 
-        col.addView(text("12キーのサイズ調整", 20f))
-        col.addView(text("上の「ここで試し打ち」をタップしてキーボードを出したまま動かすと、リアルタイムで大きさを確認できます。", 13f))
+        col.addView(text("12キーの配置・サイズ調整", 20f))
+        col.addView(text("上の「ここで試し打ち」をタップしてキーボードを出したまま動かすと、リアルタイムで確認できます。", 13f))
         var curPad = Prefs.padParams(this)
+        var syncingPadUi = false
         val padSliders = ArrayList<() -> Unit>()
+        fun addPadRadio(title: String, baseId: Int, labels: List<String>, get: (PadParams) -> Int, set: (PadParams, Int) -> PadParams, hint: String? = null) {
+            col.addView(text(title, 15f))
+            val rg = android.widget.RadioGroup(this).apply {
+                orientation = android.widget.RadioGroup.HORIZONTAL
+                labels.forEachIndexed { i, label ->
+                    addView(android.widget.RadioButton(this@SettingsActivity).apply {
+                        id = baseId + i
+                        text = label
+                        textSize = 15f
+                        setPadding(0, 0, (18 * dp).toInt(), 0)
+                    })
+                }
+                check(baseId + get(curPad))
+                setOnCheckedChangeListener { _, id ->
+                    if (!syncingPadUi && id >= baseId) {
+                        curPad = set(curPad, id - baseId).clamped()
+                        Prefs.setPadParams(this@SettingsActivity, curPad)
+                    }
+                }
+            }
+            padSliders.add {
+                syncingPadUi = true
+                rg.check(baseId + get(curPad))
+                syncingPadUi = false
+            }
+            col.addView(rg)
+            if (hint != null) col.addView(text(hint, 13f))
+        }
+        addPadRadio(
+            "12キー配列（片手持ち）",
+            9300,
+            listOf("標準", "左手持ち", "右手持ち"),
+            get = { it.handMode },
+            set = { p, v -> p.copy(handMode = v) },
+            hint = "左手持ちはひらがな3列を左端に寄せ、⌫・◀・␣・⏎を内側、⚙・▶・😊・123を右端にまとめます（右手持ちはその左右反転）。",
+        )
+        addPadRadio(
+            "横幅の寄せ位置（横幅100%未満のとき）",
+            9310,
+            listOf("中央", "左寄せ", "右寄せ"),
+            get = { it.align },
+            set = { p, v -> p.copy(align = v) },
+        )
         fun addPadSlider(min: Int, maxVal: Int, step: Int = 1, get: (PadParams) -> Int, set: (PadParams, Int) -> PadParams, fmt: (Int) -> String) {
             val caption = text("")
             fun updateCap(v: Int) { caption.text = fmt(v) }
@@ -178,7 +222,7 @@ class SettingsActivity : Activity() {
         }
         addPadSlider(PadParams.MIN_SIDE_PERMILLE, PadParams.MAX_SIDE_PERMILLE, step = 5, get = { it.sidePermille }, set = { p, v -> p.copy(sidePermille = v) }) { v ->
             val midTenths = (1000 - 2 * v) / 3
-            "左右ボタンの幅: ${v / 10}.${v % 10}%（中央ひらがな各 ${midTenths / 10}.${midTenths % 10}%）"
+            "左右ボタンの幅: ${v / 10}.${v % 10}%（ひらがな列各 ${midTenths / 10}.${midTenths % 10}%）"
         }
         addPadSlider(PadParams.MIN_GAP_PCT, PadParams.MAX_GAP_PCT, get = { it.gapPct }, set = { p, v -> p.copy(gapPct = v) }) { v ->
             "キーの隙間: ${v}%"
@@ -186,7 +230,7 @@ class SettingsActivity : Activity() {
         addPadSlider(PadParams.MIN_STRIP_DP, PadParams.MAX_STRIP_DP, get = { it.stripExtraDp }, set = { p, v -> p.copy(stripExtraDp = v) }) { v ->
             "下部スライドバーの広さ: +${v}dp"
         }
-        col.addView(button("12キーのサイズを初期値に戻す") {
+        col.addView(button("12キーの配置・サイズを初期値に戻す") {
             curPad = PadParams()
             Prefs.setPadParams(this, curPad)
             padSliders.forEach { it() }
