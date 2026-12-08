@@ -896,7 +896,36 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         setOnClickListener { expand(false); commitCandidate(i) }
         // bar views are reused between keystrokes: look the candidate up by position at press time
         setOnLongClickListener { v -> candidates.getOrNull(i)?.let { startCandidateDrag(it, v) }; true }
-        setOnTouchListener { _, e -> bin.dragging != null && bin.onTouch(e) }
+        setOnTouchListener { v, e ->
+            if (e.actionMasked == MotionEvent.ACTION_DOWN) noteBarPress(i, v, e)
+            bin.dragging != null && bin.onTouch(e)
+        }
+    }
+
+    /**
+     * The bar as it was when a candidate was pressed (ACTION_DOWN, before the click closes the panel): logged with the
+     * commit it leads to, so the log tells how many candidates were really on screen and where the finger landed.
+     */
+    private class BarPress(val index: Int, val at: Long, val x: Float, val slots: Int, val scroll: Int, val panel: Boolean)
+    private var barPress: BarPress? = null
+
+    private fun noteBarPress(i: Int, v: View, e: MotionEvent) {
+        barPress = BarPress(i, android.os.SystemClock.uptimeMillis(), if (v.width > 0) e.x / v.width else -1f,
+            visibleBarSlots(), if (::candScroll.isInitialized) candScroll.scrollX else 0, expanded)
+    }
+
+    /** Bar candidates on screen now: wholly, or at least 48 dp of them (the rule ConvEval's bar model uses). */
+    private fun visibleBarSlots(): Int {
+        if (!::candScroll.isInitialized || candScroll.width == 0) return 0
+        val left = candScroll.scrollX
+        val right = left + candScroll.width
+        var n = 0
+        for (tv in barViews) {
+            if (tv.visibility != View.VISIBLE || tv.width == 0) continue
+            val seen = minOf(tv.right, right) - maxOf(tv.left, left)
+            if ((tv.left >= left && tv.right <= right) || seen >= 48 * dp) n++
+        }
+        return n
     }
 
     // ---- drag a candidate to the bin ----
@@ -2177,6 +2206,8 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
             liveCandidate!!.surface + "@" + liveUnsure.joinToString(",") { "${it.first}-${it.last}" } else null
         // a next word picked before anything was typed: what it follows is the text right before it
         val nextWord = full.isEmpty()
+        val press = barPress?.takeIf { it.index == rank && android.os.SystemClock.uptimeMillis() - it.at < BAR_PRESS_MS }
+        barPress = null
         if (nextWord) compositionContext = before
         ic.commitText(c.surface, 1)
         learner.trackCompound(full, c, candidates)
@@ -2204,6 +2235,21 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
                     .put("context_before", before)
                 if (beforeLong.length > before.length) ev.put("context_long", beforeLong)
                 if (touchLog.isNotEmpty()) ev.put("touches", touchLog.toString().trimEnd())
+                // which list it came from and what of it was on screen (ConvEval models the bar; this is the phone's)
+                ev.put("bar", when {
+                    press?.panel == true -> "panel"
+                    nextWord -> "next"
+                    segLen in 1 until full.length -> "split"
+                    liveMode -> "live"
+                    else -> "plain"
+                })
+                if (segLen in 1 until full.length) ev.put("seg_len", segLen)
+                ev.put("bar_slots", press?.slots ?: visibleBarSlots())
+                if (::candScroll.isInitialized) ev.put("bar_dp", Math.round(candScroll.width / dp))
+                if (press != null) {
+                    ev.put("tap_x", Math.round(press.x * 100) / 100.0)
+                    if (press.scroll > 0) ev.put("bar_scroll_dp", Math.round(press.scroll / dp))
+                }
                 unsureShown?.let { ev.put("unsure", it) }
                 c.segments?.let { segs -> ev.put("segments", org.json.JSONArray(segs.map { it.second })) }
                 c.fullReading?.let { ev.put("predicted_reading", it) }
@@ -2293,6 +2339,8 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         private const val TAKEN_AFTER_MS = 300L
         /** Behind the parts of the live conversion that may be wrong ([Converter.unsureSpans]). */
         val UNSURE_TINT = Color.argb(80, 255, 170, 0)
+        /** A press on a candidate counts for the commit that follows within this long. */
+        private const val BAR_PRESS_MS = 5000L
         /** At most this many key touches are kept per composition for the log. */
         const val TOUCH_LOG_KEYS = 80
         /** How long the rainbow keeps moving after the last key. */

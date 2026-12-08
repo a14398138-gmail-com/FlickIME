@@ -22,7 +22,7 @@ data class Candidate(
     enum class Source {
         FIRST_SENTENCE, REPAIR, LETTERS, HISTORY_PICK, TYPING_PRED, SECOND_SENTENCE, RUNNER_UP, FIRST_WORD,
         LONG_WORD_PRED, WHOLE_WORD, ALT_SENTENCE, TAIL_FIRST, OWN_PRED, DICT_PRED, RECONVERT, PARTICLE_KANA,
-        EXACT_WORD, ENGLISH, SYMBOL, SINGLE_KANJI, TAIL_PRED, KANA, PREFIX, DEFERRED_ALT,
+        EXACT_WORD, ENGLISH, SYMBOL, SINGLE_KANJI, TAIL_PRED, KANA, PREFIX, DEFERRED_ALT, LEAD_PREFIX, UNSURE_PREFIX,
         /** Not from [Converter.candidates]: shown right after a commit, before anything is typed ([Converter.nextWords]). */
         NEXT_WORD,
     }

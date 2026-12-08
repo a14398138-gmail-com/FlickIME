@@ -1898,6 +1898,28 @@ class Converter(
                     if (closeSecond != null) yield(cand) else deferredAlts.add(cand)
                 }
             },
+            // the lead cut after its 2nd, 3rd, ... word (a partial commit of more than one word; the first word alone is
+            // FIRST_WORD): longest first, or shortest first with prefixOrder = 1
+            S.LEAD_PREFIX to sequence {
+                if (path.size < 3) return@sequence
+                val cuts = ArrayList<Candidate>()
+                var off = path[0].first
+                val sb = StringBuilder(path[0].second)
+                for (k in 1 until path.size - 1) {
+                    off += path[k].first; sb.append(path[k].second)
+                    cuts.add(Candidate(sb.toString(), off, Candidate.Kind.SENTENCE, path.subList(0, k + 1).toList()))
+                }
+                yieldAll(if (prefixOrder == 0) cuts.asReversed() else cuts)
+            },
+            // the lead cut right before its first unsure word (unsureSpans): the part it is sure of, to commit first
+            S.UNSURE_PREFIX to sequence {
+                if (!prefixBeforeUnsure || path.size < 2) return@sequence
+                val at = unsureSpans(reading, lead.surface, context).firstOrNull()?.first ?: return@sequence
+                var off = 0; var chars = 0; var k = 0
+                while (k < path.size && chars + path[k].second.length <= at) { chars += path[k].second.length; off += path[k].first; k++ }
+                if (k == 0 || off >= n) return@sequence
+                yield(Candidate(path.subList(0, k).joinToString("") { it.second }, off, Candidate.Kind.SENTENCE, path.subList(0, k).toList()))
+            },
             // split into several words although the reading as a whole is no word, and a word starts with all of it:
             // most likely a long word still being typed (けいたいでん on the way to 携帯電話). When the reading is a
             // word too, only completions the language model finds more common than any of its first three words
@@ -2025,12 +2047,14 @@ class Converter(
             // two or more letters: right after the best guess; a single letter name (あい → i) only after the words
             if (spelled != null && spelled.length >= 2) add(Slot(S.LETTERS))
             add(Slot(S.HISTORY_PICK))
+            if (prefixBeforeUnsure) add(Slot(S.UNSURE_PREFIX))
             // a word still being typed: its two best completions next; otherwise exact conversions come first
             if (topIsKana) add(Slot(S.TYPING_PRED, 2))
             if (lead !== top) add(Slot(S.SECOND_SENTENCE))
             if (path.size >= firstWordMinWords) {
                 add(Slot(S.RUNNER_UP))
                 add(Slot(S.FIRST_WORD, 1 + altFirstWords))
+                if (prefixTake > 0) add(Slot(S.LEAD_PREFIX, prefixTake))
             }
             if (predictionsFirst && multi) add(Slot(S.LONG_WORD_PRED, if (full.isEmpty()) Int.MAX_VALUE else 1))
             if (multi) {
@@ -2259,6 +2283,16 @@ class Converter(
 
     /** The first word of the best split is offered on its own (for a partial commit) from this many words on. */
     var firstWordMinWords = 3
+    /**
+     * Partial commits (12/08 review, experiment 1): how many cuts of the lead after its 2nd, 3rd, ... word follow the
+     * first-word slots ([Candidate.Source.LEAD_PREFIX]; 0 = none), longest first ([prefixOrder] 0) or shortest first
+     * (1); and whether the lead cut right before its first unsure word follows the first candidates.
+     * Measured off (1.45): 1 slot gains one partial commit on 12/08 dev (21.6 -> 24.3%) but costs 0.2-0.4 pt of
+     * answers visible in the bar on both dev splits; the unsure cut loses a partial commit on 12/04.
+     */
+    var prefixTake = System.getenv("EVAL_PREFIX_TAKE")?.toInt() ?: 0
+    var prefixOrder = System.getenv("EVAL_PREFIX_ORDER")?.toInt() ?: 0
+    var prefixBeforeUnsure = System.getenv("EVAL_PREFIX_UNSURE") == "1"
     /** How many first words of the next best sentences follow it (when they start with another word). */
     var altFirstWords = 1
     /**

@@ -121,6 +121,29 @@ class ConverterTest {
         assertEquals(5.0, conv.historyRankKey(5, 0), 0.0)
     }
 
+    @Test fun leadCutAfterAWordComesEarlyForPartialCommits() {
+        val keep = conv.prefixTake
+        try {
+            val r = "きょうはいいてんきです"
+            val path = conv.bestPath(r)
+            assertTrue(path.size >= 3)
+            val cut = path.dropLast(1)
+            val surface = cut.joinToString("") { it.second }
+            val len = cut.sumOf { it.first }
+            conv.prefixTake = 0
+            val without = conv.candidates(r).indexOfFirst { it.surface == surface && it.consumed == len }
+            conv.prefixTake = 1
+            val cands = conv.candidates(r)
+            val with = cands.indexOfFirst { it.surface == surface && it.consumed == len }
+            // the lead without its last word: early in the list, and earlier than without the slot
+            assertTrue(with in 1 until 8)
+            assertTrue(without < 0 || without > with)
+            assertEquals(Candidate.Kind.SENTENCE, cands[with].kind)
+        } finally {
+            conv.prefixTake = keep
+        }
+    }
+
     @Test fun onePickOnAShortReadingStaysBehindTheFirst() {
         val h = conv.history
         val keep = conv.historyJumpMinLen
