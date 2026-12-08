@@ -947,6 +947,59 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
      * A run of ⌫ inside the composition (fixing the reading before converting): logged as one
      * "compose_delete" line when the next other key, tap or commit comes.
      */
+    /**
+     * One press of ⌫ (KeyboardView.Listener.onBackspaceRun), which may delete many characters: the committed text it
+     * deleted so far (put back by "元に戻す"), the selection it starts with, and whether the next ⌫ should wait
+     * (a 、。 or the committed text comes next: [backspaceStop]).
+     */
+    private var bsRunOn = false
+    private val bsRunText = StringBuilder()
+    private var bsRunSel = ""
+    private var bsStopAhead = false
+    private var hitStopOn = true
+
+    override fun onBackspaceRun(active: Boolean) {
+        if (active) {
+            bsRunOn = true; bsRunText.setLength(0); bsStopAhead = false
+            bsRunSel = if (reading.isEmpty() && !privateField) currentInputConnection?.getSelectedText(0)?.toString().orEmpty() else ""
+            return
+        }
+        if (!bsRunOn) return
+        bsRunOn = false; bsStopAhead = false; bsRunSel = ""
+        val gone = bsRunText.toString()
+        bsRunText.setLength(0)
+        val n = gone.codePointCount(0, gone.length)
+        if (n < UNDO_DELETE_MIN || reading.isNotEmpty() || privateField) return
+        val ic = currentInputConnection ?: return
+        // put back only where it was taken: the text before the cursor is still what the run left
+        val left = ic.getTextBeforeCursor(UNDO_CHECK_CHARS, 0)?.toString() ?: return
+        notice("${n}字を削除", "元に戻す") {
+            val ic2 = currentInputConnection ?: return@notice
+            if (reading.isNotEmpty() || ic2.getTextBeforeCursor(UNDO_CHECK_CHARS, 0)?.toString() != left) return@notice
+            learner.corrections.abandonRun()
+            ic2.commitText(gone, 1)
+            learner.corrections.typed(gone)
+            logEvent(JSONObject().put("type", "undo_delete").put("ts", System.currentTimeMillis()).put("chars", n))
+        }
+    }
+
+    override fun backspaceStop(): Boolean {
+        val stop = bsStopAhead
+        bsStopAhead = false
+        return stop && hitStopOn
+    }
+
+    /** ⌫ in committed text, before the key is sent: what it takes (for "元に戻す"), and whether to stop after it. */
+    private fun noteCommittedDelete(ic: android.view.inputmethod.InputConnection) {
+        if (!bsRunOn) return
+        if (bsRunSel.isNotEmpty()) { bsRunText.insert(0, bsRunSel); bsRunSel = ""; return }
+        val before = ic.getTextBeforeCursor(3, 0)?.toString().orEmpty()
+        if (before.isEmpty()) return
+        val w = if (before.length >= 2 && Character.isSurrogatePair(before[before.length - 2], before.last())) 2 else 1
+        if (!privateField) bsRunText.insert(0, before.takeLast(w))
+        bsStopAhead = DeleteStops.pausesAfter(before)
+    }
+
     private var bsBefore: String? = null
     private var bsDeleted = StringBuilder()
     private var bsCount = 0
@@ -1093,6 +1146,9 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         if (::keyboard.isInitialized) keyboard.padParams = padParams
         cursorSliding = false
         liveHoldKana = false
+        hitStopOn = Prefs.deleteHitStop(this)
+        lastCandStart = -1; editorShowsComposing = false
+        bsRunOn = false; bsRunText.setLength(0); bsStopAhead = false
         super.onStartInputView(info, restarting)
         // rebuild the view when the theme was switched in settings
         if (::theme.isInitialized && themeKey != Prefs.themeKey(this)) setInputView(onCreateInputView())
@@ -1128,12 +1184,14 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
 
     override fun onFinishInputView(finishingInput: Boolean) {
         notice(null); bin.end()
+        bsRunOn = false; bsRunText.setLength(0); bsStopAhead = false
         flushComposeDelete()
         super.onFinishInputView(finishingInput)
         cursorSliding = false
         liveHoldKana = false
         cursorMover.reset()
-        if (reading.isNotEmpty()) commitCurrent()
+        // the app took the composition (a suggestion of its own tapped): committing now would write into its text
+        if (reading.isNotEmpty()) { if (compositionTaken()) dropComposition() else commitCurrent() }
         learner.corrections.finish()
         learner.clearPairs()
         english.finishTypedWord()
@@ -1174,7 +1232,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         english.endGlide()
         learner.corrections.endRun()
         cursorMover.reset()
-        if (cursorLeftComposition()) dropComposition()
+        if (compositionTaken() || cursorLeftComposition()) dropComposition()
         if (mode == Mode.ALPHA) english.trackTyped(text)
         if (mode != Mode.KANA) {
             currentInputConnection?.commitText(text, 1)
@@ -1206,12 +1264,14 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         if (action != Action.Shift) clearNextWords()
         val ic = currentInputConnection ?: return
         if (action == Action.Backspace && english.backspaceAfterGlide()) return
-        if (action != Action.Backspace && action != Action.Shift) flushComposeDelete()
+        val deleting = action == Action.Backspace || action == Action.DeleteToStop
+        if (!deleting && action != Action.Shift) flushComposeDelete()
         english.endGlide()
         // anything but ⌫ ends a run of deletions (what it took back is decided before the next conversion)
-        if (action != Action.Backspace && action != Action.Shift) learner.corrections.endRun()
-        // the user moved the cursor away and the editor dropped our composing region without telling us
-        if (cursorLeftComposition()) dropComposition()
+        if (!deleting && action != Action.Shift) learner.corrections.endRun()
+        // the user moved the cursor away and the editor dropped our composing region without telling us, or the app
+        // ended the composition itself
+        if (compositionTaken() || cursorLeftComposition()) dropComposition()
         english.beforeAction(action)
         if (action != Action.CursorLeft && action != Action.CursorRight && action != Action.Left && action != Action.Right) {
             cursorMover.reset()
@@ -1224,9 +1284,10 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
                     if (at == 0) {
                         // cursor at the start of the composition: delete what is in front of it, keep the rest unconverted
                         currentInputConnection?.let { ic ->
-                            val before = ic.getTextBeforeCursor(2, 0)?.toString().orEmpty()
+                            val before = ic.getTextBeforeCursor(3, 0)?.toString().orEmpty()
                             if (before.isNotEmpty()) {
-                                val w = if (before.length == 2 && Character.isSurrogatePair(before[0], before[1])) 2 else 1
+                                val w = if (before.length >= 2 && Character.isSurrogatePair(before[before.length - 2], before.last())) 2 else 1
+                                bsStopAhead = bsRunOn && DeleteStops.pausesAfter(before)
                                 learner.trackCorrection()   // 院進学|して → 院進|して takes back part of a commit
                                 ic.deleteSurroundingText(w, 0)
                                 if (composeStart >= w) composeStart -= w   // the composition moved left with it
@@ -1234,6 +1295,8 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
                         }
                     } else {
                         if (bsBefore == null) { bsBefore = reading.toString(); bsTs = System.currentTimeMillis() }
+                        // the last kana before the cursor: the next ⌫ goes into the committed text, so a held ⌫ stops here
+                        bsStopAhead = bsRunOn && (at == 1 || DeleteStops.pausesAfter(reading.substring(0, at)))
                         bsDeleted.insert(0, reading[at - 1]); bsCount++
                         reading.deleteCharAt(at - 1)
                         setMissedMa(emptySet())
@@ -1243,8 +1306,37 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
                         learner.resetCompound(); refresh()
                     }
                 }
-                else -> { learner.trackCorrection(); sendKey(KeyEvent.KEYCODE_DEL) }
+                else -> { noteCommittedDelete(ic); learner.trackCorrection(); sendKey(KeyEvent.KEYCODE_DEL) }
             }
+            // ⌫ flicked up: back to the previous 、。 (in the reading: the part before the cursor, up to a 、。 in it)
+            Action.DeleteToStop -> when {
+                reading.isNotEmpty() -> {
+                    val at = caret
+                    val n = DeleteStops.backToStop(reading.substring(0, at))
+                    if (n > 0) {
+                        if (bsBefore == null) { bsBefore = reading.toString(); bsTs = System.currentTimeMillis() }
+                        bsDeleted.insert(0, reading.substring(at - n, at)); bsCount += n
+                        reading.delete(at - n, at)
+                        setMissedMa(emptySet())
+                        if (cur >= 0) cur = at - n
+                        if (reading.isEmpty()) cur = -1
+                        selected = -1
+                        if (liveMode) liveHoldKana = true
+                        learner.resetCompound(); refresh()
+                    }
+                }
+                else -> {
+                    val before = ic.getTextBeforeCursor(DELETE_TO_STOP_MAX, 0)?.toString().orEmpty()
+                    val n = DeleteStops.backToStop(before)
+                    if (n > 0) {
+                        if (bsRunOn && !privateField) bsRunText.insert(0, before.substring(before.length - n))
+                        learner.trackCorrection(n)
+                        ic.deleteSurroundingText(n, 0)
+                    }
+                }
+            }
+            Action.JumpLeft -> jumpToStop(-1)
+            Action.JumpRight -> jumpToStop(+1)
             Action.Space -> when {
                 reading.isNotEmpty() -> {
                     if (romajiMode && selected < 0 && Romaji.finalizeTrailingN(reading)) {
@@ -1339,6 +1431,8 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         lastSelStart = newSelStart
         lastSelEnd = newSelEnd
         lastSel = if (newSelStart == newSelEnd) newSelStart else -1
+        lastCandStart = candidatesStart
+        if (candidatesStart >= 0) editorShowsComposing = true
         cursorMover.onSelectionUpdated(newSelStart, newSelEnd)
         // While our own commit/composing edits are in flight the editor briefly reports no
         // composing region (candidatesStart < 0); that is not the user moving the cursor.
@@ -1392,6 +1486,21 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
     private var shownComposing = ""
     private var shownCaret = 0
     private var lastComposeAt = 0L
+    /** When we last wrote the composing text (the rainbow's ticks too). */
+    private var lastWriteAt = 0L
+    /** The composing region as the editor last reported it (-1: none), and whether this editor reports one at all. */
+    private var lastCandStart = -1
+    private var editorShowsComposing = false
+
+    /**
+     * The app ended our composition by itself (one of its own suggestions tapped, the search box filled in...): the
+     * editor, which does report composing regions, has had [TAKEN_AFTER_MS] since our last write and shows none. Writing
+     * the composition again (a late zenz result, the rainbow, the next kana) would put the reading back into the app's
+     * text and undo the tap, so the composition just ends where it is.
+     */
+    private fun compositionTaken(): Boolean = reading.isNotEmpty() && shownComposing.isNotEmpty() &&
+        editorShowsComposing && lastCandStart < 0 &&
+        android.os.SystemClock.uptimeMillis() - lastWriteAt > TAKEN_AFTER_MS
     /** The editor's cursor as last reported (-1 = a selection / unknown). */
     private var lastSel = -1
     private var lastSelStart = -1
@@ -1509,6 +1618,9 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
     private val rainbowTick = object : Runnable {
         override fun run() {
             if (!rainbow || reading.isEmpty() || selected >= 0) return
+            if (compositionTaken()) { dropComposition(); return }
+            // the editor shows no composing region right now (ours in flight, or the app ending it): don't write over it
+            if (editorShowsComposing && lastCandStart < 0) { main.postDelayed(this, 70); return }
             // the user just moved the cursor (a tap to move the boundary) and we have not caught up: re-sending
             // now would put the cursor back, so wait for the next tick
             if (composeStart >= 0 && lastSel >= 0 && lastSel != composeStart + shownCaret) { main.postDelayed(this, 70); return }
@@ -1570,6 +1682,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         } else r
         shownComposing = text.toString()
         if (!tick) lastComposeAt = android.os.SystemClock.uptimeMillis()
+        lastWriteAt = android.os.SystemClock.uptimeMillis()
         val at = when {
             selected >= 0 -> text.length
             useLiveDisplay -> when {
@@ -1657,6 +1770,24 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
             CursorMover.MoveAction.Stay -> Unit
             is CursorMover.MoveAction.SetSelection -> ic.setSelection(act.pos, act.pos)
             is CursorMover.MoveAction.SendDpad -> sendKey(if (act.delta < 0) KeyEvent.KEYCODE_DPAD_LEFT else KeyEvent.KEYCODE_DPAD_RIGHT)
+        }
+    }
+
+    /** ◀ / ▶ flicked up: to the start of this clause / past the next 、。 (inside a composition: like a tap). */
+    private fun jumpToStop(dir: Int) {
+        if (reading.isNotEmpty()) { moveCursor(dir); return }
+        val ic = currentInputConnection ?: return
+        val win = readTextWindow(ic) ?: return
+        val n = if (dir < 0) DeleteStops.backToStop(win.text.substring(0, win.selStart))
+        else DeleteStops.forwardToStop(win.text.substring(win.selEnd))
+        if (n == 0) return
+        if (win.offset >= 0) {
+            val pos = win.offset + if (dir < 0) win.selStart - n else win.selEnd + n
+            ic.setSelection(pos, pos)
+        } else {
+            val key = if (dir < 0) KeyEvent.KEYCODE_DPAD_LEFT else KeyEvent.KEYCODE_DPAD_RIGHT
+            val span = if (dir < 0) win.text.substring(win.selStart - n, win.selStart) else win.text.substring(win.selEnd, win.selEnd + n)
+            repeat(span.codePointCount(0, span.length)) { sendKey(key) }
         }
     }
 
@@ -1901,6 +2032,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
                 }.getOrNull() ?: return@execute
                 main.post {
                     if (my != seq || selected >= 0 || cursorSliding) return@post
+                    if (compositionTaken()) { dropComposition(); return@post }
                     val changed = liveCand2?.surface != liveCandidate?.surface || splitLeft2 != liveSplitLeft || liveSegLen != sl
                     candidates = cands2
                     candidatesEngine = "zenz"
@@ -2086,5 +2218,12 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         private const val LIVE_ZENZ_DELAY_MS = 200L
         /** Cursor updates this soon after a commit are its own echo, not the user moving the cursor. */
         private const val NEXT_WORDS_ECHO_MS = 400L
+        /** A run of ⌫ that deleted at least this many characters of committed text offers "元に戻す". */
+        private const val UNDO_DELETE_MIN = 4
+        /** How long after our last write an editor showing no composing region means the app ended it. */
+        private const val TAKEN_AFTER_MS = 300L
+        private const val UNDO_CHECK_CHARS = 32
+        /** How far back ⌫ flicked up looks for a 、。 (with none, it deletes this much). */
+        private const val DELETE_TO_STOP_MAX = 200
     }
 }

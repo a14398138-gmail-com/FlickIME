@@ -25,6 +25,10 @@ class KeyboardView(context: Context, private val listener: Listener, private val
         fun onText(text: String)
         fun onAction(action: Action)
         fun onCursorSlide(active: Boolean) {}
+        /** ⌫ went down (true) / up (false): one press, which may delete many characters. */
+        fun onBackspaceRun(active: Boolean) {}
+        /** Asked after each ⌫ of a held or slid ⌫: pause here (the next character is a 、。 or committed text)? */
+        fun backspaceStop(): Boolean = false
         fun onGlide(path: List<GlideDecoder.P>, centers: Map<Char, GlideDecoder.P>, keyWidth: Float, keyHeight: Float)
     }
 
@@ -53,6 +57,9 @@ class KeyboardView(context: Context, private val listener: Listener, private val
 
     private fun effective(k: KeyDef): Action = when {
         k.action == Action.Globe && composing && layout === Layouts.kana -> Action.Dakuten
+        // flicked up: to the clause boundary
+        k.action == Action.Left && dir == 2 -> Action.JumpLeft
+        k.action == Action.Right && dir == 2 -> Action.JumpRight
         k.action == Action.Settings && (reporting || composing && reportKey) -> Action.Report
         else -> k.action
     }
@@ -81,9 +88,21 @@ class KeyboardView(context: Context, private val listener: Listener, private val
     private val repeater = object : Runnable {
         override fun run() {
             listener.onAction(repeatAction)
+            if (repeatAction == Action.Backspace && listener.backspaceStop()) { hitStop(this); return }
             repeat.postDelayed(this, if (repeatAction == Action.Backspace) 60 else 70)
         }
     }
+
+    /**
+     * A held ⌫ reached a 、。 or the committed text: it stops there for a moment (a "hit stop"), so lifting the finger
+     * keeps the rest; held on, it goes on.
+     */
+    private fun hitStop(next: Runnable) {
+        performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+        repeat.postDelayed(next, HIT_STOP_MS)
+    }
+    /** ⌫ was flicked up (delete to the stop): the press does nothing more. */
+    private var bsFlicked = false
 
     /**
      * ◀▶ held: the cursor keeps moving the key's way while the finger stays put; once the finger slides, the
@@ -113,8 +132,13 @@ class KeyboardView(context: Context, private val listener: Listener, private val
                 pullDp >= 90f -> 2
                 else -> 1
             }
-            repeat(burst) { listener.onAction(Action.Backspace) }
+            var stop = false
+            for (i in 0 until burst) {
+                listener.onAction(Action.Backspace)
+                if (listener.backspaceStop()) { stop = true; break }
+            }
             bsTickCount++
+            if (stop) { hitStop(this); return }
             if (delayMs >= 40L || bsTickCount % 3 == 0) tick()
             repeat.postDelayed(this, delayMs)
         }
@@ -475,14 +499,16 @@ class KeyboardView(context: Context, private val listener: Listener, private val
         lastMoveTime = timeMs
         spaceDrag = false; spaceAnchorX = x
         arrowSlider.reset(); spaceSlider.reset()
-        bsSliding = false; bsTickCount = 0
+        bsSliding = false; bsTickCount = 0; bsFlicked = false
         repeat.removeCallbacks(bsAccel)
         trail.clear(); trail.add(GlideDecoder.P(x, y))
         performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
         val a = pressed?.action
         if (a == Action.Backspace) {
             repeatAction = a
+            listener.onBackspaceRun(true)
             listener.onAction(a)
+            listener.backspaceStop() // the first one waits for the repeat anyway
             repeat.postDelayed(repeater, 400)
         }
         // ◀▶: a tap acts on release; held, the slide that follows moves the cursor
@@ -504,6 +530,7 @@ class KeyboardView(context: Context, private val listener: Listener, private val
         bsSliding = false
         val k = pressed
         pressed = null
+        if (k?.action == Action.Backspace) listener.onBackspaceRun(false)
         if (lpOpen) {
             lpOpen = false
             lpOptions.getOrNull(lpIndex)?.let { listener.onText(it) }
@@ -572,13 +599,23 @@ class KeyboardView(context: Context, private val listener: Listener, private val
                     return true
                 }
                 if (pressed?.action == Action.Backspace) {
+                    if (bsFlicked) return true
+                    val up = downY - y
+                    if (!bsSliding && up >= flickThresholdDp * dp && up > abs(x - downX)) {
+                        // flicked up: back to the previous 、。 in one go
+                        bsFlicked = true
+                        repeat.removeCallbacks(repeater)
+                        listener.onAction(Action.DeleteToStop)
+                        tick()
+                        return true
+                    }
                     if (!bsSliding && downX - x >= 16 * dp) {
                         bsSliding = true
                         bsTickCount = 0
                         repeat.removeCallbacks(repeater)
                         listener.onAction(Action.Backspace)
                         tick()
-                        repeat.postDelayed(bsAccel, 55)
+                        if (listener.backspaceStop()) hitStop(bsAccel) else repeat.postDelayed(bsAccel, 55)
                     }
                     lastMoveTime = evTime
                     return true
@@ -647,6 +684,7 @@ class KeyboardView(context: Context, private val listener: Listener, private val
             }
             MotionEvent.ACTION_CANCEL -> {
                 val wasSliding = spaceDrag || arrowSlide
+                if (pressed?.action == Action.Backspace) listener.onBackspaceRun(false)
                 repeat.removeCallbacks(repeater); repeat.removeCallbacks(bsAccel); repeat.removeCallbacks(shiftLock); repeat.removeCallbacks(longPress)
                 repeat.removeCallbacks(arrowHold); arrowSlide = false; arrowSliding = false; spaceDrag = false; bsSliding = false
                 if (wasSliding) listener.onCursorSlide(false)
@@ -685,6 +723,8 @@ class KeyboardView(context: Context, private val listener: Listener, private val
     val glideCaps: Boolean get() = shift > 0
 
     companion object {
+        /** How long a held ⌫ stops at a 、。 or at the committed text. */
+        const val HIT_STOP_MS = 450L
         private val FLICK_VX = floatArrayOf(0f, -1f, 0f, 1f, 0f)
         private val FLICK_VY = floatArrayOf(0f, 0f, -1f, 0f, 1f)
     }

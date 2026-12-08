@@ -140,6 +140,9 @@ object Prefs {
     /** zenz judges the wider slip repairs too (a neighbouring key, わ ⇄ ゛): Converter.zenzSlipFixes. */
     fun wideSlips(c: Context) = p(c).getBoolean("wide_slips", true)
     fun setWideSlips(c: Context, v: Boolean) = p(c).edit().putBoolean("wide_slips", v).apply()
+    /** A held / slid ⌫ stops for a moment in front of 、。 and where the composition ends (KeyboardView.HIT_STOP_MS). */
+    fun deleteHitStop(c: Context) = p(c).getBoolean("delete_hit_stop", true)
+    fun setDeleteHitStop(c: Context, v: Boolean) = p(c).edit().putBoolean("delete_hit_stop", v).apply()
     fun romajiInput(c: Context) = p(c).getBoolean("romaji_input", false)
     fun setRomajiInput(c: Context, v: Boolean) = p(c).edit().putBoolean("romaji_input", v).apply()
     const val DEFAULT_FLICK_DP = 22

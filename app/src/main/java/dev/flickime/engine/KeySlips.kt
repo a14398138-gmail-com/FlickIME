@@ -14,17 +14,18 @@ package dev.flickime.engine
  * left / right, 8 the same flick on a diagonal key, and 23 another flick of the same key.
  */
 object KeySlips {
-    // each key's kana in flick order (tap, left, up, right, down); '\u0000' where the key has none
+    // each key's kana in flick order (tap, left, up, right, down); '\u0000' where the key has none. 「」 are the
+    // left / right flicks of や (Layouts.kana): だ」が for だれが is the right flick on the key left of ら
     private val KEYS = arrayOf(
         "あいうえお", "かきくけこ", "さしすせそ",
         "たちつてと", "なにぬねの", "はひふへほ",
-        "まみむめも", "や\u0000ゆ\u0000よ", "らりるれろ",
+        "まみむめも", "や「ゆ」よ", "らりるれろ",
         "わをんー\u0000",
     )
     private val ROW = intArrayOf(0, 0, 0, 1, 1, 1, 2, 2, 2, 3)
     private val COL = intArrayOf(0, 1, 2, 0, 1, 2, 0, 1, 2, 1)
-    private const val HIRA_BASE = 0x3040
-    // hiragana, and ー (on the わ key: らんめん for らーめん is another flick of the same key)
+    // 「」 (U+300C / D), hiragana, and ー (on the わ key: らんめん for らーめん is another flick of the same key)
+    private const val HIRA_BASE = 0x3000
     private const val SIZE = 0x30FC - HIRA_BASE + 1
     private val orthTable = arrayOfNulls<String>(SIZE)
     private val diagTable = arrayOfNulls<String>(SIZE)
@@ -63,4 +64,7 @@ object KeySlips {
 
     /** The other kana of [ch]'s own key: another flick, or the tap for a flick (き → か, く, け, こ). */
     fun sameKey(ch: Char): String = at(sameTable, ch)
+
+    /** 「 or 」: on the pad (a slip may type one) but never what a slip repair puts back. */
+    fun isBracket(ch: Char) = ch == '「' || ch == '」'
 }

@@ -57,6 +57,21 @@ class Zenz private constructor(@Volatile private var handle: Long) {
         return String(b, Charsets.UTF_8).replace('　', ' ').ifEmpty { null }
     }
 
+    /** zenz's greedy continuation of [prefix] (the reading typed so far), with the prompt left open before EE01: the katakana
+     *  it goes on with, as hiragana, cut at EE01 / anything that is not katakana or ー / 、。！？; null if none (v2 prompts: null). */
+    @Synchronized fun predictInput(prefix: String, context: String, maxTokens: Int = 16): String? {
+        val h = handle
+        if (h == 0L || v2Prompt) return null
+        val ctx = context.takeLast(40).replace(' ', '\u3000')
+        val prompt = (if (ctx.isNotEmpty()) "\uEE02$ctx" else "") + "\uEE00" + Kana.toKatakana(prefix)
+        val text = String(nativeGenerate(h, prompt.toByteArray(), maxTokens), Charsets.UTF_8)
+        val out = StringBuilder()
+        for (ch in text) {
+            if (ch in '\u30A1'..'\u30F6' || ch == 'ー') out.append(ch) else break
+        }
+        return if (out.isEmpty()) null else Kana.toHiragana(out.toString())
+    }
+
     @Synchronized fun close() {
         val h = synchronized(cancelLock) { val cur = handle; handle = 0L; cur }
         if (h != 0L) nativeFree(h)

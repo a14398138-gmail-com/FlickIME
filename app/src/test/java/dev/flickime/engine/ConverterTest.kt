@@ -284,13 +284,33 @@ class ConverterTest {
     @Test fun keySlipNeighbours() {
         // the kana block: あかさ / たなは / まやら / ゛わ、 — the same flick on the key above / below / left / right
         assertEquals("かたはや", KeySlips.neighbours('な'))
-        assertEquals("きちひ", KeySlips.neighbours('に')) // や's key has no kana on the left flick
+        assertEquals("きちひ「", KeySlips.neighbours('に')) // や's left flick is 「 (never put back: see below)
         assertEquals("あさまら", KeySlips.diagonals('な'))
         assertEquals("かくけこ", KeySlips.sameKey('き'))
         assertEquals("", KeySlips.neighbours('が'))
         // ー is the right flick of わ: ん ⇄ ー is another flick of the same key (らんめん → らーめん)
         assertTrue('ー' in KeySlips.sameKey('ん'))
         assertEquals("わをん", KeySlips.sameKey('ー'))
+        // 「」 are the left / right flicks of や: 」 on the key left of ら is a slip for れ (だ」が → だれが)
+        assertEquals("ねめれー", KeySlips.neighbours('」'))
+        assertEquals("やゆ」よ", KeySlips.sameKey('「'))
+        assertTrue('」' in KeySlips.neighbours('れ'))
+    }
+
+    @Test fun repairsABracketTypedForAKana() {
+        conv.history.clear()
+        // what zenz chooses from (Converter.zenzSlip: gate 0, the best 3)
+        val fixes = conv.slipRepairs("だ」がきたの", conv.zenzSlipGate, emptySet(), conv.zenzSlipCandidates)
+        assertTrue(fixes.any { it.reading == "だれがきたの" && it.sentence.surface.startsWith("誰が") })
+        val brackets = conv.bracketSlipFixes
+        conv.bracketSlipFixes = false
+        try {
+            assertTrue(conv.slipRepairs("だ」がきたの", conv.zenzSlipGate, emptySet(), conv.zenzSlipCandidates).none { it.reading == "だれがきたの" })
+        } finally {
+            conv.bracketSlipFixes = brackets
+        }
+        // a bracket is never put back for a kana
+        assertTrue(conv.slipRepairs("これがいい", 0, emptySet(), 5).none { '」' in it.reading || '「' in it.reading })
     }
 
     @Test fun repairsAKanaOnANeighbouringKey() {

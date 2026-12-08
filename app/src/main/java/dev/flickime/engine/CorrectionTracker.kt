@@ -50,6 +50,8 @@ class CorrectionTracker(private val sink: Sink) {
     private val run = LinkedHashSet<Commit>()
     /** Chars deleted in front of each commit after it was gone completely. */
     private val before = LinkedHashMap<Commit, Int>()
+    /** Chars the current run deleted from each commit (taken back again by [abandonRun]). */
+    private val runDeleted = LinkedHashMap<Commit, Int>()
     private val recent = ArrayDeque<Commit>()
 
     /** How many chars of the editor's text before the cursor [backspace] needs. */
@@ -89,7 +91,7 @@ class CorrectionTracker(private val sink: Sink) {
         for (e in before.entries) e.setValue(e.value + n)
         if (p == null) return
         p.text = p.text.dropLast(n)
-        p.commit?.let { it.addDeleted(n); run.add(it) }
+        p.commit?.let { it.addDeleted(n); run.add(it); runDeleted[it] = (runDeleted[it] ?: 0) + n }
         if (p.text.isEmpty()) {
             tail.removeAt(tail.size - 1)
             p.commit?.let { before[it] = 0 }
@@ -110,7 +112,16 @@ class CorrectionTracker(private val sink: Sink) {
             val c = tail[i].commit
             if (c != null && c in run) tail[i] = Piece(tail[i].text, null)
         }
-        run.clear(); before.clear()
+        run.clear(); before.clear(); runDeleted.clear()
+    }
+
+    /**
+     * The run of ⌫ was undone (its text put back): it took nothing back. What it deleted counts no more; the commits
+     * it emptied are plain text from here on.
+     */
+    fun abandonRun() {
+        for ((c, n) in runDeleted) c.addDeleted(-n)
+        run.clear(); before.clear(); runDeleted.clear()
     }
 
     /** The field is left (or the text was sent): nothing here can be corrected any more. */

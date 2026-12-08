@@ -131,6 +131,12 @@ class SettingsActivity : Activity() {
             })
         })
         col.addView(Switch(this).apply {
+            text = "長押し削除を句読点で一瞬止める"
+            isChecked = Prefs.deleteHitStop(this@SettingsActivity)
+            setOnCheckedChangeListener { _, v -> Prefs.setDeleteHitStop(this@SettingsActivity, v) }
+        })
+        col.addView(text("⌫の長押し・左スライドで消していくと、、。「」や改行の手前と、未確定の文字を消し終えて確定済みの文に入るところで少し止まります。そこで指を離せば残りはそのまま。⌫を上にフリックすると前の句読点まで一度に消し、◀▶を上にフリックすると句読点まで移動します。たくさん消したあとは候補バーの「元に戻す」で戻せます。", 13f))
+        col.addView(Switch(this).apply {
             text = "ローマ字入力（10列キーボード）"
             isChecked = Prefs.romajiInput(this@SettingsActivity)
             setOnCheckedChangeListener { _, v -> Prefs.setRomajiInput(this@SettingsActivity, v) }

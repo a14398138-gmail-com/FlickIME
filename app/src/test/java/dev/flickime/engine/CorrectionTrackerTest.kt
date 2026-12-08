@@ -47,6 +47,22 @@ class CorrectionTrackerTest {
         assertEquals(listOf(Triple("上流", 1, 0)), e.deleted)
     }
 
+    @Test fun anUndoneRunTakesNothingBack() {
+        // 上流対策 ⌫⌫⌫⌫, then 元に戻す: both commits stay learned, and a later ⌫ counts from zero again
+        val e = Editor()
+        e.commit("じょうりゅう", "上流")
+        val c = e.commit("たいさく", "対策")
+        val learnedBefore = e.learned("じょうりゅう", "上流") to e.learned("たいさく", "対策")
+        e.backspace(4)
+        e.t.abandonRun()
+        e.type("上流対策")
+        e.t.endRun()
+        assertTrue(learnedBefore.first > 0)
+        assertEquals(learnedBefore, e.learned("じょうりゅう", "上流") to e.learned("たいさく", "対策"))
+        assertTrue(e.reverted.isEmpty())
+        assertEquals(0, c.deleted)
+    }
+
     @Test fun deletingBackIntoEarlierCommits() {
         // 上流対策 ⌫⌫⌫⌫ → 蒸留: both commits are taken back (before, only 対策 was)
         val e = Editor()

@@ -1239,7 +1239,7 @@ class Converter(
         if (reading.length < 3) return null
         // the knobs are part of the key: switching a kind of slip on or off must not reuse what it found
         val key = reading + "\u0001" + gate + "\u0001" + (if (forgotMarkFixes) forgotPenalty else -1) + "," +
-            (if (keySlipFixes) keySlipPenalty else -1) + "," + diagSlipPenalty + "," + flickSlipPenalty + "," + waSlipFixes + "," + wide +
+            (if (keySlipFixes) keySlipPenalty else -1) + "," + diagSlipPenalty + "," + flickSlipPenalty + "," + waSlipFixes + "," + bracketSlipFixes + "," + wide +
             (if (missed.isEmpty()) "" else "\u0000" + missed.joinToString(","))
         synchronized(this) { checkVersion(); if (slipCache.containsKey(key)) return slipCache[key] }
         val alts = slipReadings(reading, missed, wide)
@@ -1280,7 +1280,7 @@ class Converter(
     fun slipRepairs(reading: String, gate: Int, missed: Set<Int>, k: Int): List<SlipRepair> {
         if (reading.length < 3 || lm == null || k < 1) return emptyList()
         val key = reading + "\u0001" + gate + "\u0001" + k + "\u0001" + (if (forgotMarkFixes) forgotPenalty else -1) + "," +
-            (if (keySlipFixes) keySlipPenalty else -1) + "," + diagSlipPenalty + "," + flickSlipPenalty + "," + waSlipFixes +
+            (if (keySlipFixes) keySlipPenalty else -1) + "," + diagSlipPenalty + "," + flickSlipPenalty + "," + waSlipFixes + "," + bracketSlipFixes +
             (if (missed.isEmpty()) "" else "\u0000" + missed.joinToString(","))
         synchronized(this) { checkVersion(); slipListCache[key]?.let { return it } }
         val alts = slipReadings(reading, missed)
@@ -1323,6 +1323,8 @@ class Converter(
      * At 1000 the other kinds lose more to its repairs (forgotten mark 49.3 / 49.9, neighbouring key 42.1 / 41.1%).
      */
     var flickSlipPenalty = System.getenv("EVAL_FLICK_SLIP_PENALTY")?.toInt() ?: 2000
+    /** A 「」 typed for a kana of a key next to や's, or for や / ゆ / よ, is repaired too (だ」が → 誰が). */
+    var bracketSlipFixes = (System.getenv("EVAL_BRACKET_SLIPS") ?: "1") == "1"
 
     /** What [c] may have been meant as (one slip), and what each costs; null if nothing. */
     private fun slipForms(c: Char, wide: Boolean): Pair<String, IntArray>? {
@@ -1332,7 +1334,7 @@ class Converter(
         fun add(cands: String?, pen: Int) {
             if (cands == null || pen < 0) return
             for (f in cands) {
-                if (f == c) continue
+                if (f == c || KeySlips.isBracket(f)) continue
                 val sb = forms ?: StringBuilder().also { forms = it; costs = IntArray(12) }
                 if (sb.indexOf(f.toString()) >= 0) continue
                 if (size == costs!!.size) costs = costs!!.copyOf(size * 2)
@@ -1340,6 +1342,7 @@ class Converter(
             }
         }
         if (forgotMarkFixes) add(Kana.markedForms(c), forgotPenalty)
+        if (KeySlips.isBracket(c) && !bracketSlipFixes) return null
         if (wide) {
             if (keySlipFixes) add(KeySlips.neighbours(c), keySlipPenalty)
             add(KeySlips.diagonals(c), diagSlipPenalty)

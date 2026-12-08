@@ -13,6 +13,11 @@ sealed class Action {
     object CursorRight : Action()
     object CursorUp : Action()
     object CursorDown : Action()
+    /** ⌫ flicked up: back to the previous 、。 etc. (the whole reading before the cursor while composing). */
+    object DeleteToStop : Action()
+    /** ◀ / ▶ flicked up: the cursor to the start of this clause / past the next 、。 etc. */
+    object JumpLeft : Action()
+    object JumpRight : Action()
     object Mode : Action()     // あ ⇄ abc (123 → あ)
     object ToNumber : Action()
     object Dakuten : Action()

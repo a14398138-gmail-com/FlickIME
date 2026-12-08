@@ -125,10 +125,16 @@ class CommitLearner(private val host: Host) {
     })
 
     /** (5) Called on ⌫ with nothing being composed, before the key is sent. */
-    fun trackCorrection() {
+    fun trackCorrection(chars: Int = 1) {
         val n = corrections.tailLength
-        val before = if (n > 0) host.inputConnection?.getTextBeforeCursor(n, 0)?.toString().orEmpty() else ""
-        corrections.backspace(before)
+        var before = if (n > 0) host.inputConnection?.getTextBeforeCursor(n, 0)?.toString().orEmpty() else ""
+        var left = chars
+        while (left > 0) {
+            corrections.backspace(before)
+            val w = if (before.length >= 2 && Character.isSurrogatePair(before[before.length - 2], before.last())) 2 else 1
+            before = before.dropLast(w)
+            left -= w
+        }
     }
 
     /**
