@@ -219,9 +219,12 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         if (clipOpen || snippetOpen || emojiOpen || clipHistory.recent() != null) return
         val my = seq
         nextWordsAt = android.os.SystemClock.uptimeMillis()
+        val filter = if (Prefs.nextWordParticles(this)) 0 else 1
         worker.execute {
             if (my != seq) return@execute
-            val list = runCatching { Engine.get(applicationContext).nextWords(ctx) }.getOrDefault(emptyList())
+            val list = runCatching {
+                Engine.get(applicationContext).also { it.nextWordFilter = filter }.nextWords(ctx)
+            }.getOrDefault(emptyList())
             if (list.isEmpty()) return@execute
             main.post {
                 if (my != seq || reading.isNotEmpty() || candidates.isNotEmpty() || clipOpen || snippetOpen || emojiOpen) return@post

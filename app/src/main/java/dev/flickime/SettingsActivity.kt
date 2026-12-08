@@ -254,7 +254,13 @@ class SettingsActivity : Activity() {
             isChecked = Prefs.nextWordPrediction(this@SettingsActivity)
             setOnCheckedChangeListener { _, v -> Prefs.setNextWordPrediction(this@SettingsActivity, v) }
         })
-        col.addView(text("確定すると、その語のあとに前に打った語を候補バーに出します（助詞・助動詞は出しません）。候補をゴミ箱へドラッグすると、その語は予測に出なくなります。直前にコピーした文字があるときは、そのチップを優先します。", 13f))
+        col.addView(text("確定すると、その語のあとに前に打った語を候補バーに出します。候補をゴミ箱へドラッグすると、その語は予測に出なくなります。直前にコピーした文字があるときは、そのチップを優先します。", 13f))
+        col.addView(Switch(this).apply {
+            text = "次の語の予測に助詞・助動詞も出す"
+            isChecked = Prefs.nextWordParticles(this@SettingsActivity)
+            setOnCheckedChangeListener { _, v -> Prefs.setNextWordParticles(this@SettingsActivity, v) }
+        })
+        col.addView(text("オフにすると「は」「です」「ました」などは出さず、名詞や動詞などだけを出します。", 13f))
         val custom = Engine.customZenz(this)
         col.addView(text(if (custom.exists()) "使用中: 読み込んだモデル（${custom.length() / 1_000_000} MB）" else "使用中: 標準のモデル（zenz-v3.2-small）", 13f))
         col.addView(button("zenzモデルを読み込む（.gguf）") {

@@ -1885,9 +1885,10 @@ class Converter(
      * dictionary does not predict (by part of speech; the author turned particle endings off), 2 = also plain
      * kana of 1–2 characters. PredEval dev ksr (12/04 / 12/07 logs): off 7.0 / 12.0%, 0: 7.9 / 13.7%,
      * 1: 7.6 / 12.8%, 2: 7.6 / 12.7%; learning only from one composition to the next: 7.3 / 12.3%;
-     * at least 2 sightings: 7.3 / 12.4%.
+     * at least 2 sightings: 7.3 / 12.4%. With the bar narrowed by its buttons (244 dp), 0: 7.7 / 13.7%,
+     * 1: 7.5 / 12.8%. 0 from 1.38 at the author's request (the app's setting can switch back to 1).
      */
-    var nextWordFilter = System.getenv("EVAL_ZQ_FILTER")?.toInt() ?: 1
+    var nextWordFilter = System.getenv("EVAL_ZQ_FILTER")?.toInt() ?: 0
 
     /**
      * Words that came right after the word [context] ends with (the longest such word): the user's own

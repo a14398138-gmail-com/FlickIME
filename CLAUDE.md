@@ -6,18 +6,18 @@
 - Read [AGENTS.md](AGENTS.md) and [docs/HANDOFF.md](docs/HANDOFF.md) first for project architecture, conventions, evaluation scripts, and release history.
 - If `CLAUDE.local.md` exists in the repo root (gitignored), read it for this machine's Windows paths, keystore details, and APK delivery steps.
 
-## Current State (`main` @ v1.37)
+## Current State (`main` @ v1.38)
 - Single-user Android Japanese flick IME (target device: POCO F7).
 - Pure Kotlin conversion/glide engine lives under `app/src/main/java/dev/flickime/engine/`; UI/IME service lives under `app/src/main/java/dev/flickime/`.
 - Unit tests (`testDebugUnitTest`): 120 tests (110 passed, 10 host-gated `ZenzTest` skips when `ZENZ_LIB` / `ZENZ_MODEL` are unset, 0 failures).
-- v1.37 added next-word (zero query) predictions after a commit: `UserHistory` `nexts` table (separate from conversion `pairs`), `Converter.nextWords`, `PredEval` zero-query taps (`zq=`).
+- v1.37 added next-word (zero query) predictions after a commit: `UserHistory` `nexts` table (separate from conversion `pairs`), `Converter.nextWords`, `PredEval` zero-query taps (`zq=`). v1.38 offers particles / auxiliaries as next words too (`nextWordFilter = 0`; setting `next_word_particles` switches back to 1).
 - **Romaji keyboard (`Prefs.romajiInput` / `Layouts.romaji`) is frozen** per user request (keep off by default; do not extend unless asked).
 
 ## Core Workflow & Rules
 - Reply concisely in Japanese; lead with conclusions and use plain explanations.
 - Standard delivery workflow per feature/fix:
   1. Implement change and add unit tests under `app/src/test/java/dev/flickime/`.
-  2. Bump `versionCode` and `versionName` in `app/build.gradle.kts` (currently `137` / `"1.37"`).
+  2. Bump `versionCode` and `versionName` in `app/build.gradle.kts` (currently `138` / `"1.38"`).
   3. Run unit tests + debug APK build (`testDebugUnitTest assembleDebug`).
   4. Sign APK with the shared debug keystore and deliver to the user's APK folder (never overwrite `%USERPROFILE%\.android\debug.keystore`).
   5. Write commit message in English with a `Co-Authored-By:` trailer, and push to `origin/main` (run `git pull --rebase` first if needed).

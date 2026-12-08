@@ -134,6 +134,9 @@ object Prefs {
     /** Right after a commit, the words that came next before (Converter.nextWords) in the empty bar. */
     fun nextWordPrediction(c: Context) = p(c).getBoolean("next_word", true)
     fun setNextWordPrediction(c: Context, v: Boolean) = p(c).edit().putBoolean("next_word", v).apply()
+    /** Next words may be particles / auxiliaries too (Converter.nextWordFilter 0; off = 1). */
+    fun nextWordParticles(c: Context) = p(c).getBoolean("next_word_particles", true)
+    fun setNextWordParticles(c: Context, v: Boolean) = p(c).edit().putBoolean("next_word_particles", v).apply()
     fun romajiInput(c: Context) = p(c).getBoolean("romaji_input", false)
     fun setRomajiInput(c: Context, v: Boolean) = p(c).edit().putBoolean("romaji_input", v).apply()
     const val DEFAULT_FLICK_DP = 22
