@@ -53,6 +53,8 @@ object PredEval {
 
         var simCost = 0; var simBase = 0
         var zqTaps = 0; var zqTargets = 0
+        // times the bar showed next words (zq_shown) and how many of those were tapped (zq_prec = zq_taps / zq_shown)
+        var zqShown = 0; var zqOpp = 0 // zq_fill = zq_shown / moments right after a commit
         /**
          * Simulated key presses for entering [surface] (reading [reading]) after [ctx0], on the 12-key pad:
          * one press per kana, plus one per ゛ / ゜ / 小 (じ = し + ゛), and the candidates are looked at after
@@ -66,6 +68,8 @@ object PredEval {
             outer@ while (r.isNotEmpty()) {
                 if (zeroQuery) {
                     val next = conv.nextWords(ctx)
+                    zqOpp++
+                    if (next.isNotEmpty()) zqShown++
                     val pick = next.take(if (bar > 0) minOf(bar, next.size) else ConvEval.visibleCount(next, ConvEval.nextWordBarDp)).filter {
                         it.fullReading != null && r.startsWith(it.fullReading) && sf.startsWith(it.surface) &&
                             Kana.keyStates(it.fullReading).size >= 2
@@ -141,7 +145,7 @@ object PredEval {
         out?.writeText(detail.toString())
         fun pct(a: Int, b: Int) = "%.1f%%".format(100.0 * a / maxOf(b, 1))
         return ("PREDEVAL split=$split targets=$targets ksr=${"%.1f%%".format(100.0 * (simBase - simCost) / simBase)} ksr_new=${"%.1f%%".format(100.0 * (newBase - newCost) / maxOf(newBase, 1))} new=${pct(newTargets, targets)} saved=${pct(saved, keys)} hit=${pct(hit, targets)} first1=${pct(first1, targets)} " +
-            "conv1=${pct(conv1, targets)} zq=${pct(zqTargets, targets)} zq_taps=$zqTaps time=${(System.nanoTime() - t0) / 1_000_000}ms")
+            "conv1=${pct(conv1, targets)} zq=${pct(zqTargets, targets)} zq_taps=$zqTaps zq_shown=$zqShown zq_fill=${pct(zqShown, zqOpp)} zq_prec=${pct(zqTaps, zqShown)} time=${(System.nanoTime() - t0) / 1_000_000}ms")
 
     }
 
