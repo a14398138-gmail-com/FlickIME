@@ -678,6 +678,13 @@ class Converter(
      * [zenzAll] 1 this gains three first places on 12/08 dev (top1 +0.3 pt); 0 only reorders the word buckets.
      */
     var zenzAllRank = System.getenv("EVAL_ZENZ_ALL_RANK")?.toInt() ?: 1
+    /**
+     * Also score the reading written in katakana as a word (its own bucket; it is never in the N-best). With
+     * [zenzAll] 1 and [zenzAllRank] 1, 12/08 dev, zenz on (log): one 94.8 -> 95.1%, vis 93.1 -> 93.6%, top1
+     * 86.3 -> 86.6%, taps 1.11 -> 1.10; katakana answers 6 lines better, none worse; AJIMEE, casual, predictions
+     * the same.
+     */
+    var zenzAllKata = (System.getenv("EVAL_ZENZ_ALL_KATA") ?: "1") != "0"
 
     /** Weight of the n-gram score (per 1000) against zenz's log-likelihood (nats). */
     var zenzWeight = 0.15f
@@ -819,7 +826,8 @@ class Converter(
 
     /**
      * Whole-reading words the n-gram N-best does not hold (so zenz has not scored them yet), in the order
-     * [candidates] would list them: dictionary words, then English, symbols and single kanji.
+     * [candidates] would list them: the katakana reading (its own bucket), dictionary words, English, symbols
+     * and single kanji.
      */
     private fun zenzWordsOf(reading: String, base: List<Sentence>, room: Int): List<Sentence> {
         if (room <= 0 || zenzAllWords <= 0) return emptyList()
@@ -829,13 +837,19 @@ class Converter(
         val out = ArrayList<Sentence>(take)
         fun add(w: String) {
             if (out.size >= take || w.isEmpty() || w == reading || !have.add(w)) return
-            // 1: zenz alone decides the order of these words; 2: their own n-gram cost counts too, as for sentences
-            val cost = if (zenzAll >= 2) {
-                val u = lm?.unigramCost(w, reading) ?: -1
-                if (u < 0) Int.MAX_VALUE / 8 else u
-            } else 0
+            // 1: zenz alone decides the order of these words; 2: their own n-gram cost counts too, as for sentences;
+            // 3: the best sentence's cost stands in for the word's (unbiased: only a better zenz NLL puts it ahead)
+            val cost = when {
+                zenzAll >= 3 -> base.first().score
+                zenzAll == 2 -> {
+                    val u = lm?.unigramCost(w, reading) ?: -1
+                    if (u < 0) Int.MAX_VALUE / 8 else u
+                }
+                else -> 0
+            }
             out.add(Sentence(listOf(reading.length to w), cost))
         }
+        if (zenzAllKata) add(Kana.toKatakana(reading))
         for (w in words(reading)) add(w)
         for (w in english[reading].orEmpty()) add(w)
         for (w in symbols[reading].orEmpty()) add(w)
