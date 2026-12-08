@@ -1226,6 +1226,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
     // ---- KeyboardView.Listener ----
 
     override fun onText(text: String) {
+        keyPressed()
         flushComposeDelete()
         notice(null)
         clearNextWords()
@@ -1260,6 +1261,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
     }
 
     override fun onAction(action: Action) {
+        keyPressed()
         if (action != Action.Report) notice(null)
         if (action != Action.Shift) clearNextWords()
         val ic = currentInputConnection ?: return
@@ -1615,10 +1617,17 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
     // ---- rainbow (a toy): the unconverted text cycles through the hues, flowing left to right ----
     private var rainbow = false
     private var rainbowPhase = 0f
+    /** The rainbow moves until then (a while after the last key), then keeps its colours. */
+    private var rainbowUntil = 0L
+    private fun keyPressed() { rainbowUntil = android.os.SystemClock.uptimeMillis() + RAINBOW_ANIM_MS }
+
     private val rainbowTick = object : Runnable {
         override fun run() {
             if (!rainbow || reading.isEmpty() || selected >= 0) return
             if (compositionTaken()) { dropComposition(); return }
+            // only while typing: every tick rewrites the composing text, and apps that refresh their suggestions on
+            // each change (YouTube Music's search) redraw the list under the finger, so a tap on it is lost
+            if (android.os.SystemClock.uptimeMillis() > rainbowUntil) return
             // the editor shows no composing region right now (ours in flight, or the app ending it): don't write over it
             if (editorShowsComposing && lastCandStart < 0) { main.postDelayed(this, 70); return }
             // the user just moved the cursor (a tap to move the boundary) and we have not caught up: re-sending
@@ -2222,6 +2231,8 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         private const val UNDO_DELETE_MIN = 4
         /** How long after our last write an editor showing no composing region means the app ended it. */
         private const val TAKEN_AFTER_MS = 300L
+        /** How long the rainbow keeps moving after the last key. */
+        private const val RAINBOW_ANIM_MS = 1000L
         private const val UNDO_CHECK_CHARS = 32
         /** How far back ⌫ flicked up looks for a 、。 (with none, it deletes this much). */
         private const val DELETE_TO_STOP_MAX = 200

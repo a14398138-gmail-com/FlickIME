@@ -382,7 +382,7 @@ class SettingsActivity : Activity() {
             isChecked = Prefs.rainbowComposing(this@SettingsActivity)
             setOnCheckedChangeListener { _, v -> Prefs.setRainbowComposing(this@SettingsActivity, v) }
         })
-        col.addView(text("入力中の文字に色を付けて送り直し続けます。アプリによっては色が付かなかったり、少し重くなったりします。", 13f))
+        col.addView(text("入力中の文字に色を付けて送り直します。流れるのは打っている間だけで、手を止めて1秒たつと色はそのまま止まります（文字が変わるたびに候補を出し直すアプリで、候補のタップが効かなくならないように）。アプリによっては色が付かなかったり、少し重くなったりします。", 13f))
 
         col.addView(text("確定ログ", 20f))
         col.addView(Switch(this).apply {
