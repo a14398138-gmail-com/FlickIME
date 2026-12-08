@@ -32,7 +32,7 @@ class Converter(
 
     /** How much the language model counts against the dictionary costs when ranking sentences. */
     var lmWeight = DEFAULT_LM_WEIGHT
-        set(v) { field = v; synchronized(this) { cache.clear(); zenzCache.clear(); zenzSlipCache.clear(); slipCache.clear(); slipListCache.clear() } }
+        set(v) { field = v; synchronized(this) { cache.clear(); zenzCache.clear(); zenzAllOrder.clear(); zenzSlipCache.clear(); slipCache.clear(); slipListCache.clear() } }
 
     /**
      * [entry] >= 0 points into the system dictionary; otherwise [text] holds the surface.
@@ -662,10 +662,34 @@ class Converter(
     var zenzGenerate = false
     var zenzGenPenalty = -2000
 
+    /**
+     * Score the whole-reading word candidates (dictionary words, English, symbols, single kanji) in the same zenz
+     * batch as the sentences, and order them by its total instead of the dictionary's cost. 0 = off (as before),
+     * 1 = zenz's NLL alone, 2 = zenz's total with the word's own n-gram cost ([zenzRerank]'s formula for sentences).
+     * 12/08 dev, zenz on (log): 1 with [zenzAllRank] 1 and [zenzAllWords] 8: one 94.8 -> 95.0%, vis 93.1 -> 93.4%,
+     * top1 86.3 -> 86.6%, tap1 1.11 -> 1.10; answers in ASCII / katakana: 2 and 3 lines better, none worse; AJIMEE,
+     * casual and the predictions the same. 2 mixes the word's unigram cost in (top1 86.1%, worse than off).
+     */
+    var zenzAll = System.getenv("EVAL_ZENZ_ALL")?.toInt() ?: 1
+    /** How many whole-reading words join the batch (they take the room of the re-conversions; at most 15 in all). */
+    var zenzAllWords = System.getenv("EVAL_ZENZ_ALL_K")?.toInt() ?: 8
+    /**
+     * 1 = a word whose zenz total beats the best sentence's joins the sentence ranking (it can come first): with
+     * [zenzAll] 1 this gains three first places on 12/08 dev (top1 +0.3 pt); 0 only reorders the word buckets.
+     */
+    var zenzAllRank = System.getenv("EVAL_ZENZ_ALL_RANK")?.toInt() ?: 1
+
     /** Weight of the n-gram score (per 1000) against zenz's log-likelihood (nats). */
     var zenzWeight = 0.15f
     private val zenzCache = object : LinkedHashMap<String, List<Sentence>>(32, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<Sentence>>?) = size > 24
+    }
+    /**
+     * Every surface zenz scored for a reading (sentences and whole-reading words), best total first: the order
+     * [candidates] gives the word buckets. Keyed like [zenzCache].
+     */
+    private val zenzAllOrder = object : LinkedHashMap<String, List<String>>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<String>>?) = size > 24
     }
 
     /** zenz judges slip repairs ([slipRepair]): the repair is scored with the reading as it was meant. */
@@ -712,7 +736,7 @@ class Converter(
     private fun checkVersion() {
         val v = history.version.toLong() * 1_000_003L + userDict.version
         if (v != cacheVersion) {
-            cache.clear(); zenzCache.clear(); zenzSlipCache.clear(); surplus.clear()
+            cache.clear(); zenzCache.clear(); zenzAllOrder.clear(); zenzSlipCache.clear(); surplus.clear()
             // repairs are scored with the user's pairs too
             slipCache.clear(); slipListCache.clear()
             synchronized(phraseCache) { phraseCache.clear() }
@@ -737,6 +761,15 @@ class Converter(
         checkVersion()
         val k = zkey(reading, context)
         return zenzCache.containsKey(k) && zenzSlipCache[k]?.missed == missedMaAt
+    }
+
+    /** The order zenz gave every surface it scored for [reading] (sentences and words); null before it ran. */
+    @Synchronized private fun zenzWordOrder(reading: String, context: String): Map<String, Int>? {
+        if (zenzAll <= 0) return null
+        val o = zenzAllOrder[zkey(reading, context)] ?: return null
+        val m = HashMap<String, Int>(o.size * 2 + 2)
+        o.forEachIndexed { i, s -> m.putIfAbsent(s, i) }
+        return m
     }
 
     /** zenz's verdict on the slip repairs of [reading] when it has ranked it as it is typed now, else null. */
@@ -785,6 +818,32 @@ class Converter(
     }
 
     /**
+     * Whole-reading words the n-gram N-best does not hold (so zenz has not scored them yet), in the order
+     * [candidates] would list them: dictionary words, then English, symbols and single kanji.
+     */
+    private fun zenzWordsOf(reading: String, base: List<Sentence>, room: Int): List<Sentence> {
+        if (room <= 0 || zenzAllWords <= 0) return emptyList()
+        val take = minOf(room, zenzAllWords)
+        val have = HashSet<String>(base.size * 2 + 8)
+        for (s in base) have.add(s.surface)
+        val out = ArrayList<Sentence>(take)
+        fun add(w: String) {
+            if (out.size >= take || w.isEmpty() || w == reading || !have.add(w)) return
+            // 1: zenz alone decides the order of these words; 2: their own n-gram cost counts too, as for sentences
+            val cost = if (zenzAll >= 2) {
+                val u = lm?.unigramCost(w, reading) ?: -1
+                if (u < 0) Int.MAX_VALUE / 8 else u
+            } else 0
+            out.add(Sentence(listOf(reading.length to w), cost))
+        }
+        for (w in words(reading)) add(w)
+        for (w in english[reading].orEmpty()) add(w)
+        for (w in symbols[reading].orEmpty()) add(w)
+        for (w in kanjiOf(reading)) add(w)
+        return out
+    }
+
+    /**
      * Re-ranks the sentence candidates of [reading] with zenz (slow: call off the typing thread).
      * Returns true if the best sentence changed.
      */
@@ -796,38 +855,52 @@ class Converter(
         val version: Long
         synchronized(this) { checkVersion(); left = leftOf(context); base = ngramSentences(reading, left); version = cacheVersion }
         if (base.size < 2) return false
+        val wordSents = if (zenzAll > 0) synchronized(this) {
+            zenzWordsOf(reading, base, ZENZ_MAX_CANDIDATES - base.size)
+        } else emptyList()
+        /** the sentences (first) and the words zenz has not scored (last), without a surface twice */
+        fun withWords(sents: List<Sentence>): Pair<List<Sentence>, Int> {
+            if (wordSents.isEmpty()) return sents to sents.size
+            val have = HashSet<String>(sents.size * 2 + 8)
+            for (s in sents) have.add(s.surface)
+            return (sents + wordSents.filter { have.add(it.surface) }) to sents.size
+        }
         val all: List<Sentence>
+        val sentN: Int
         val nll: FloatArray
         if (zenzGenerate && reading.length >= 2) {
             // Score base + base's reconversions AND walk zenz's greedy path in ONE batch pass.
             // When zenz's greedy output is already in base (or plain kana, ~70-80% of conversions),
             // this eliminates the separate autoregressive generate() call completely.
-            val baseRoom = minOf(reconvertZenz, ZENZ_MAX_CANDIDATES - base.size)
+            val baseRoom = minOf(reconvertZenz, ZENZ_MAX_CANDIDATES - base.size - wordSents.size)
             val baseExtra = if (baseRoom <= 0) emptyList() else synchronized(this) {
                 reconversions(reading, listOf(base.first()), left).filter { v -> base.none { it.surface == v.surface } }.take(baseRoom)
             }
-            val initial = base + baseExtra
-            val sg = z.scoreAndGenerate(reading, context, initial.map { it.surface }) ?: return false
+            val initial = withWords(base + baseExtra)
+            val sg = z.scoreAndGenerate(reading, context, initial.first.map { it.surface }) ?: return false
             val gen = sg.generated
                 ?.takeIf { g -> g != reading && g != Kana.toKatakana(reading) && base.none { it.surface == g } }
                 ?.let { g -> align(reading, g) }
             if (gen == null) {
-                all = initial
+                all = initial.first
+                sentN = initial.second
                 nll = sg.nlls
             } else {
                 // optionally zenz's own greedy output joins the candidates (it can be outside the N-best);
                 // it has no n-gram score, so it gets the worst one plus a penalty
                 val genSentence = Sentence(gen, base.last().score + zenzGenPenalty)
                 val scored = base + genSentence
-                val room = minOf(reconvertZenz, ZENZ_MAX_CANDIDATES - scored.size)
+                val room = minOf(reconvertZenz, ZENZ_MAX_CANDIDATES - scored.size - wordSents.size)
                 val extra = if (room <= 0) emptyList() else synchronized(this) {
                     reconversions(reading, listOf(base.first(), genSentence), left).filter { v -> scored.none { it.surface == v.surface } }.take(room)
                 }
-                all = scored + extra
+                val joined = withWords(scored + extra)
+                all = joined.first
+                sentN = joined.second
                 // Reuse already-computed NLLs from `initial` (and greedy genNll when available);
                 // prompt KV stays hot in seq 0 for any remaining newly added reconversions
-                val knownNll = HashMap<String, Float>(initial.size * 2 + 2)
-                for (i in initial.indices) knownNll[initial[i].surface] = sg.nlls[i]
+                val knownNll = HashMap<String, Float>(initial.first.size * 2 + 2)
+                for (i in initial.first.indices) knownNll[initial.first[i].surface] = sg.nlls[i]
                 if (!sg.genNll.isNaN()) knownNll.putIfAbsent(genSentence.surface, sg.genNll)
                 val missingIdx = ArrayList<Int>(4)
                 val missingSurfaces = ArrayList<String>(4)
@@ -843,20 +916,27 @@ class Converter(
                 }
             }
         } else {
-            val room = minOf(reconvertZenz, ZENZ_MAX_CANDIDATES - base.size)
+            val room = minOf(reconvertZenz, ZENZ_MAX_CANDIDATES - base.size - wordSents.size)
             val extra = if (room <= 0) emptyList() else synchronized(this) {
                 reconversions(reading, listOf(base.first()), left).filter { v -> base.none { it.surface == v.surface } }.take(room)
             }
-            all = base + extra
+            val joined = withWords(base + extra)
+            all = joined.first
+            sentN = joined.second
             nll = z.score(reading, context, all.map { it.surface }) ?: return false
         }
         val total = FloatArray(all.size) { all[it].score * zenzWeight / 1000f + nll[it] }
-        val ranked = all.indices.sortedBy { total[it] }.map { Sentence(all[it].segments, all[it].score, total[it]) }
+        val order = all.indices.sortedBy { total[it] }
+        // words only change the order inside their own buckets ([candidates]) unless zenzAllRank puts them among
+        // the sentences: a word zenz finds better than every sentence should be able to take the first place
+        val sentenceOrder = if (zenzAllRank > 0) order else order.filter { it < sentN }
+        val ranked = sentenceOrder.map { Sentence(all[it].segments, all[it].score, total[it]) }
         val slip = if (slipFixes && zenzSlipFixes) zenzSlip(z, reading, context, ranked, missed) else null
         synchronized(this) {
             if (version != cacheVersion) return false
             val k = zkey(reading, context, left)
             zenzCache[k] = ranked
+            zenzAllOrder[k] = order.map { all[it].surface }
             // scoring the repairs was cut short (zenz cancelled): no verdict, so the reading is ranked again
             if (slip === slipCancelled) zenzSlipCache.remove(k) else zenzSlipCache[k] = slip ?: ZenzSlip(missed, null, Float.NaN)
         }
@@ -1796,6 +1876,10 @@ class Converter(
 
         // ---- what the buckets and the plan are decided from
         val ranked = sentences(reading, context)
+        // zenz's order for the whole-reading words, when it has scored them with the sentences (EVAL_ZENZ_ALL)
+        val wordOrder = zenzWordOrder(reading, context)
+        fun zSorted(list: List<String>) = if (wordOrder == null) list else
+            list.withIndex().sortedBy { iv -> wordOrder[iv.value] ?: (1_000_000 + iv.index) }.map { it.value }
         val kata = Kana.toKatakana(reading)
         // the reading itself (plain kana) is one press of Enter away, so the first slot goes to a real
         // conversion; the kana sentence follows it (log: one-action commits 97.1 -> 97.4 dev, 97.7 -> 98.7 test)
@@ -1804,7 +1888,7 @@ class Converter(
         val path = lead.segments
         val multi = path.size >= 2
         // the bare kana reading has its own candidate further down; as a word it only wastes a bar slot
-        val full = words(reading, limit).filter { it != reading }
+        val full = zSorted(words(reading, limit).filter { it != reading })
         // The first candidate is what gets tapped without looking. When the reading itself is the best
         // sentence and only the leading conversion disagrees, the kana keeps the first slot: the same
         // sentence with its one-kana words left in kana (と→十 / で→出) if there are any, else the plain
@@ -1999,9 +2083,9 @@ class Converter(
             // one-kana words of the lead left in kana, so particles turned kanji stay reachable
             S.PARTICLE_KANA to sequence { if (particleVariant != null && particleVariant.surface != reading) yield(sentence(particleVariant)) },
             S.EXACT_WORD to full.asSequence().map { Candidate(it, n, Candidate.Kind.WORD) },
-            S.ENGLISH to english[reading].orEmpty().asSequence().map { Candidate(it, n, Candidate.Kind.ENGLISH) },
-            S.SYMBOL to symbols[reading].orEmpty().asSequence().map { Candidate(it, n, Candidate.Kind.SYMBOL) },
-            S.SINGLE_KANJI to sequence { kanjiOf(reading).forEach { yield(Candidate(it, n, Candidate.Kind.WORD)) } },
+            S.ENGLISH to zSorted(english[reading].orEmpty()).asSequence().map { Candidate(it, n, Candidate.Kind.ENGLISH) },
+            S.SYMBOL to zSorted(symbols[reading].orEmpty()).asSequence().map { Candidate(it, n, Candidate.Kind.SYMBOL) },
+            S.SINGLE_KANJI to sequence { kanjiOf(reading).let(::zSorted).forEach { yield(Candidate(it, n, Candidate.Kind.WORD)) } },
             S.TAIL_PRED to sequence { yieldAll(tailCandidates(tails, n)) },
             S.KANA to sequenceOf(Candidate(reading, n, Candidate.Kind.KANA), Candidate(kata, n, Candidate.Kind.KANA)),
             // the first segment of the best path, then other prefixes (longest first)
