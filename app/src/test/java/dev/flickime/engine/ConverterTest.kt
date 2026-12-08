@@ -718,4 +718,12 @@ class ConverterTest {
         val order = mapOf("きしゃがきた" to 0, "貴社" to 1, "記者が来た" to 2, "記者" to 3)
         assertEquals(listOf("貴社", "記者", "汽車", "帰社"), Converter.zenzOrdered(words, order))
     }
+
+    @Test
+    fun brokenLookingSentencesAreTold() {
+        // an unknown katakana word the n-gram cut into kana and kanji
+        for (s in listOf("素ーぱー", "もーニング", "ぷロンプト", "Ze2すと")) assertTrue(s, Converter.looksBroken(s))
+        // a particle before a katakana word, casual long marks and plain katakana are fine
+        for (s in listOf("をクリック", "でメール", "すげー", "コーヒー", "カーネル", "A4の紙", "iPhone15が")) assertFalse(s, Converter.looksBroken(s))
+    }
 }

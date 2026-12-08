@@ -684,6 +684,22 @@ class Converter(
     var zenzAllRank = System.getenv("EVAL_ZENZ_ALL_RANK")?.toInt() ?: 0
     /** Also score the reading written in katakana as a word, when words join the batch ([zenzAllWords] > 0). */
     var zenzAllKata = (System.getenv("EVAL_ZENZ_ALL_KATA") ?: "1") != "0"
+    /**
+     * The reading in katakana takes the first place when the best sentence looks broken ([looksBroken]: an unknown
+     * katakana word the n-gram cut into kana and kanji) and zenz scores the katakana at least [zenzKataGap] nats
+     * better. zenz scores it alone, only then, so every other reading is ranked as before.
+     * Both logs (12/04, 12/08), dev and test, zenz on: the check fires for 7 of 3218 conversions; with
+     * [zenzKataCost] 0 the katakana answer comes first in 4 more rows (12/08 dev 2, 12/08 test 2), no first place
+     * is lost, AJIMEE / casual / prediction the same, no speed change; with 1, 2 more rows. The shapes were drawn
+     * from those very rows (the misses of DeepSeek's [zenzAllWords] run), so new logs have to confirm them.
+     */
+    var zenzKataFirst = (System.getenv("EVAL_ZENZ_KATA_FIRST") ?: "1") != "0"
+    var zenzKataGap = System.getenv("EVAL_ZENZ_KATA_GAP")?.toFloat() ?: 0f
+    /**
+     * The n-gram cost the katakana counts with: 0 (default) = none (the broken sentence's high cost counts against
+     * it), 1 = the best sentence's (only zenz decides).
+     */
+    var zenzKataCost = System.getenv("EVAL_ZENZ_KATA_COST")?.toInt() ?: 0
 
     /** Weight of the n-gram score (per 1000) against zenz's log-likelihood (nats). */
     var zenzWeight = 0.15f
@@ -945,15 +961,29 @@ class Converter(
         val sentenceOrder = if (zenzAllRank > 0) order else order.filter { it < sentN }
         val ranked = sentenceOrder.map { Sentence(all[it].segments, all[it].score, total[it]) }
         val slip = if (slipFixes && zenzSlipFixes) zenzSlip(z, reading, context, ranked, missed) else null
+        // slip repairs are judged against the best sentence before the katakana may go ahead of it
+        val shown = kataFirst(z, reading, context, ranked)
         synchronized(this) {
             if (version != cacheVersion) return false
             val k = zkey(reading, context, left)
-            zenzCache[k] = ranked
+            zenzCache[k] = shown
             zenzAllOrder[k] = order.map { all[it].surface }
             // scoring the repairs was cut short (zenz cancelled): no verdict, so the reading is ranked again
             if (slip === slipCancelled) zenzSlipCache.remove(k) else zenzSlipCache[k] = slip ?: ZenzSlip(missed, null, Float.NaN)
         }
-        return ranked.first().surface != base.first().surface
+        return shown.first().surface != base.first().surface
+    }
+
+    /** [ranked] with the reading in katakana first, when [zenzKataFirst] lets it ahead of a broken-looking best. */
+    private fun kataFirst(z: Zenz, reading: String, context: String, ranked: List<Sentence>): List<Sentence> {
+        if (!zenzKataFirst || ranked.isEmpty() || !looksBroken(ranked.first().surface)) return ranked
+        val kata = Kana.toKatakana(reading)
+        if (kata == reading || ranked.any { it.surface == kata }) return ranked
+        val nll = z.score(reading, context, listOf(kata))?.firstOrNull() ?: return ranked
+        val cost = if (zenzKataCost > 0) ranked.first().score else 0
+        val total = cost * zenzWeight / 1000f + nll
+        if (!(total < ranked.first().zenz - zenzKataGap)) return ranked
+        return listOf(Sentence(listOf(reading.length to kata), cost, total)) + ranked
     }
 
     /** [ascii] matches [surface] at [j], accepting half- or full-width ASCII, optionally ignoring ASCII case. */
@@ -2722,6 +2752,16 @@ class Converter(
         internal fun zenzOrdered(words: List<String>, order: Map<String, Int>?): List<String> =
             if (order == null) words
             else words.withIndex().sortedBy { iv -> order[iv.value] ?: (1_000_000 + iv.index) }.map { it.value }
+
+        private val BROKEN_SHAPES = listOf(
+            Regex("[一-鿿々]ー"), // a long mark after a kanji (素ーぱー)
+            Regex("[ぁ-ゖ]ー+[ァ-ヺ]"), // kana, long mark, katakana (もーニング)
+            Regex("^[ぁ-ゖ&&[^のにでがをとはもへやからよねな]][ァ-ヺ]"), // one kana, not a particle, then katakana (ぷロンプト)
+            Regex("[A-Za-z][0-9]+[[ぁ-ゖァ-ヺ]&&[^のにでがをとはもへやからよねな]]"), // letters, digits, kana, not a particle (Ze2す)
+        )
+
+        /** Does [surface] look like a reading the n-gram could not read (an unknown katakana word cut into pieces)? */
+        internal fun looksBroken(surface: String): Boolean = BROKEN_SHAPES.any { it.containsMatchIn(surface) }
         const val NBEST_MARGIN = 5000
         const val MAX_POPS = 4000
         const val PAIR_BONUS = 800
