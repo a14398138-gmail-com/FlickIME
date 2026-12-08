@@ -28,7 +28,7 @@ class CommitLearningTest {
         val cand = Candidate("今日をいい行く", 8, Candidate.Kind.SENTENCE, segments = segs)
         val words = CommitLearning.learn(conv, cand, "きょうをいいいく", 0, undo = undo)
 
-        assertEquals(listOf("今日", "行く"), words)
+        assertEquals(listOf(CommitLearning.Word("きょう", "今日"), CommitLearning.Word("いく", "行く")), words)
         assertEquals(1, conv.history.count("きょう", "今日"))
         assertEquals(0, conv.history.count("をいい", "をいい"))
         assertEquals(1, conv.history.count("いく", "行く"))
@@ -64,7 +64,7 @@ class CommitLearningTest {
         val pred = cands[2]
         val words = CommitLearning.learn(conv, pred, "よろ", 2, cands)
 
-        assertEquals(listOf("よろしくお願いします"), words)
+        assertEquals(listOf(CommitLearning.Word("よろしくおねがいします", "よろしくお願いします")), words)
         assertEquals(2, conv.history.count("よろしくおねがいします", "よろしくお願いします"))
         assertEquals(0, conv.history.count("よろ", "よろしくお願いします"))
         assertTrue(conv.history.score("よろ", "寄ろ") >= 0)
@@ -89,7 +89,7 @@ class CommitLearningTest {
             Candidate("あいう", 3, Candidate.Kind.KANA),
         )
         val wordsShort = CommitLearning.learn(conv, candsShort[1], "あいう", -1, candsShort, undoShort)
-        assertEquals(listOf("あいう"), wordsShort)
+        assertEquals(listOf(CommitLearning.Word("あいう", "あいう")), wordsShort)
         assertEquals(2, conv.history.count("あいう", "あいう"))
         assertTrue(conv.history.score("あいう", "愛う") >= 0)
     }
@@ -124,5 +124,41 @@ class CommitLearningTest {
         learner.learn(EvalLog.Event("3", "warm", false, "あした", "明日", Candidate.Kind.WORD, ctx = "", rank = 1, typed = "あしたは"))
         learner.learn(EvalLog.Event("4", "warm", false, "てんき", "天気", Candidate.Kind.WORD, ctx = "別の文", rank = 0, typed = "てんき"))
         assertEquals(0, conv.history.pair("明日", "天気"))
+    }
+
+    @Test fun replayLearnerLearnsNextWordsAcrossCompositionsOnlyWhenAdjacent() {
+        val conv = freshConv()
+        val learner = EvalLog.ReplayLearner(conv)
+
+        learner.learn(EvalLog.Event("1", "warm", false, "よろしく", "よろしく", Candidate.Kind.WORD, ctx = "", rank = 0, typed = "よろしく"))
+        // the next composition starts right after it: よろしく → お願いします is learned (not as a conversion pair)
+        learner.learn(EvalLog.Event("2", "warm", false, "おねがいします", "お願いします", Candidate.Kind.WORD, ctx = "よろしく", rank = 0, typed = "おねがいします"))
+        assertEquals(1, conv.history.next("よろしく", "おねがいします", "お願いします"))
+        assertEquals(0, conv.history.pair("よろしく", "お願いします"))
+
+        // typed somewhere else (the context does not end with the last word): nothing learned
+        learner.learn(EvalLog.Event("3", "warm", false, "あした", "明日", Candidate.Kind.WORD, ctx = "別の欄", rank = 0, typed = "あした"))
+        assertEquals(0, conv.history.next("お願いします", "あした", "明日"))
+    }
+
+    @Test fun learnPairsLearnsNextWordsWithinAndAcrossAndReverts() {
+        val conv = freshConv()
+        val undo = UserHistory.Undo()
+        val words = listOf(CommitLearning.Word("きょう", "今日"), CommitLearning.Word("いく", "行く"))
+        CommitLearning.learnPairs(conv, words, undo, before = CommitLearning.Word("あした", "明日"))
+        assertEquals(1, conv.history.pair("今日", "行く"))
+        assertEquals(1, conv.history.next("今日", "いく", "行く"))
+        assertEquals(1, conv.history.next("明日", "きょう", "今日"))
+        assertEquals(0, conv.history.pair("明日", "今日"))
+
+        conv.history.revert(undo)
+        assertEquals(0, conv.history.next("今日", "いく", "行く"))
+        assertEquals(0, conv.history.next("明日", "きょう", "今日"))
+        assertTrue(!conv.history.hasNexts("今日") && !conv.history.hasNexts("明日"))
+
+        conv.nextWordLearning = false
+        CommitLearning.learnPairs(conv, words, before = CommitLearning.Word("あした", "明日"))
+        assertEquals(1, conv.history.pair("今日", "行く"))
+        assertEquals(0, conv.history.next("今日", "いく", "行く"))
     }
 }

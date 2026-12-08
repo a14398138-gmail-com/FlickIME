@@ -75,6 +75,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         override val isPrivate get() = privateField
         override val appPackage get() = currentInputEditorInfo?.packageName ?: ""
         override fun log(ev: JSONObject) { io.execute { this@FlickIMEService.log.append(ev) } }
+        override val compositionContext get() = this@FlickIMEService.compositionContext
     })
 
     /** The English keyboard's word suggestions and glide typing (EnglishTyping). */
@@ -188,7 +189,8 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         keyboard.visibility = if (on || expanded || clipOpen) View.INVISIBLE else View.VISIBLE
     }
     private fun updateBarButtons() {
-        val idle = candidates.isEmpty() && reading.isEmpty()
+        // the next words after a commit share the idle bar with its buttons
+        val idle = reading.isEmpty() && (candidates.isEmpty() || nextWordsShown)
         clipButton.visibility = if (idle) View.VISIBLE else View.GONE
         floatButton.visibility = if (idle) View.VISIBLE else View.GONE
         snippetButton.visibility = if (idle) View.VISIBLE else View.GONE
@@ -199,9 +201,43 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
             keyboard.reporting = badReports.active
         }
         val recent = clipHistory.recent()
-        val showChip = idle && recent != null
+        val showChip = idle && recent != null && !nextWordsShown
         clipChip.visibility = if (showChip) View.VISIBLE else View.GONE
         if (showChip) clipChip.text = recent!!.text.replace('\n', ' ').take(30)
+    }
+
+    /** The bar shows the words that came next before ([Converter.nextWords]), nothing typed yet. */
+    private val nextWordsShown get() =
+        reading.isEmpty() && candidates.firstOrNull()?.source == Candidate.Source.NEXT_WORD
+    /** When the commit they follow was made (its own cursor echo must not take them away). */
+    private var nextWordsAt = 0L
+
+    /** Right after a commit: the words that came after [ctx]'s last word before, in the empty bar. */
+    private fun showNextWords(ctx: String) {
+        if (privateField || romajiMode || mode != Mode.KANA || !Prefs.nextWordPrediction(this)) return
+        // a fresh clip's chip, or a panel over the keyboard, comes first
+        if (clipOpen || snippetOpen || emojiOpen || clipHistory.recent() != null) return
+        val my = seq
+        nextWordsAt = android.os.SystemClock.uptimeMillis()
+        worker.execute {
+            if (my != seq) return@execute
+            val list = runCatching { Engine.get(applicationContext).nextWords(ctx) }.getOrDefault(emptyList())
+            if (list.isEmpty()) return@execute
+            main.post {
+                if (my != seq || reading.isNotEmpty() || candidates.isNotEmpty() || clipOpen || snippetOpen || emojiOpen) return@post
+                candidates = list
+                candidatesEngine = "next"
+                renderCandidates()
+            }
+        }
+    }
+
+    /** Anything but tapping one of them: the next words go away. */
+    private fun clearNextWords() {
+        if (!nextWordsShown) return
+        bumpSeq()
+        candidates = emptyList()
+        renderCandidates()
     }
 
     private fun pasteClip(stored: String) {
@@ -961,7 +997,8 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
             learner.historyDirty = true
             learner.saveHistory()
             notice("「${c.surface}」を予測に出さないようにしました")
-            refresh()
+            // a next word: the others stay in the bar (refresh would empty it, nothing being typed)
+            if (nextWordsShown) { candidates = candidates.filter { it !== c }; renderCandidates() } else refresh()
             return
         }
         val fromHistory = conv.history.forget(r, c.surface)
@@ -1130,6 +1167,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
     override fun onText(text: String) {
         flushComposeDelete()
         notice(null)
+        clearNextWords()
         english.endGlide()
         learner.corrections.endRun()
         cursorMover.reset()
@@ -1162,6 +1200,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
 
     override fun onAction(action: Action) {
         if (action != Action.Report) notice(null)
+        if (action != Action.Shift) clearNextWords()
         val ic = currentInputConnection ?: return
         if (action == Action.Backspace && english.backspaceAfterGlide()) return
         if (action != Action.Backspace && action != Action.Shift) flushComposeDelete()
@@ -1341,6 +1380,8 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         }
         if (reading.isEmpty() && (newSelStart != oldSelStart || newSelEnd != oldSelEnd) && candidatesStart < 0) {
             english.cursorMoved(oldSelEnd, newSelStart, newSelEnd)
+            // the user moved the cursor after the commit (not the commit's own echo): its next words no longer fit
+            if (android.os.SystemClock.uptimeMillis() - nextWordsAt > NEXT_WORDS_ECHO_MS) clearNextWords()
         }
     }
 
@@ -1932,6 +1973,9 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         val consumedReading = full.substring(0, c.consumed)
         learner.corrections.endRun()
         val before = ic.getTextBeforeCursor(40, 0)?.toString().orEmpty()
+        // a next word picked before anything was typed: what it follows is the text right before it
+        val nextWord = full.isEmpty()
+        if (nextWord) compositionContext = before
         ic.commitText(c.surface, 1)
         learner.trackCompound(full, c, candidates)
         val ts = System.currentTimeMillis()
@@ -1958,6 +2002,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
                     .put("context_before", before)
                 c.segments?.let { segs -> ev.put("segments", org.json.JSONArray(segs.map { it.second })) }
                 c.fullReading?.let { ev.put("predicted_reading", it) }
+                if (nextWord) ev.put("next_word", true)
                 io.execute { log.append(ev) }
             }
             // after the commit's own log line: a "retype" line may point back at an earlier one
@@ -1973,7 +2018,12 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         if (reading.isNotEmpty()) captureContext()
         keyboard.composing = reading.isNotEmpty()
         if (reading.isEmpty()) learner.compositionDone(entry)
-        if (reading.isNotEmpty()) refresh() else { candidates = emptyList(); bumpSeq(); renderCandidates() }
+        if (reading.isNotEmpty()) refresh() else {
+            // what the bar offers next follows the text up to and including this commit
+            val after = (compositionContext + c.surface).takeLast(40)
+            candidates = emptyList(); bumpSeq(); renderCandidates()
+            showNextWords(after)
+        }
     }
 
     // ---- candidate bar ----
@@ -2030,5 +2080,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
 
     companion object {
         private const val LIVE_ZENZ_DELAY_MS = 200L
+        /** Cursor updates this soon after a commit are its own echo, not the user moving the cursor. */
+        private const val NEXT_WORDS_ECHO_MS = 400L
     }
 }

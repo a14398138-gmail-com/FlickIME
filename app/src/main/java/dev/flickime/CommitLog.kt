@@ -131,6 +131,9 @@ object Prefs {
     fun setZenzEnabled(c: Context, v: Boolean) = p(c).edit().putBoolean("zenz", v).apply()
     fun liveConversion(c: Context) = p(c).getBoolean("live_conversion", false)
     fun setLiveConversion(c: Context, v: Boolean) = p(c).edit().putBoolean("live_conversion", v).apply()
+    /** Right after a commit, the words that came next before (Converter.nextWords) in the empty bar. */
+    fun nextWordPrediction(c: Context) = p(c).getBoolean("next_word", true)
+    fun setNextWordPrediction(c: Context, v: Boolean) = p(c).edit().putBoolean("next_word", v).apply()
     fun romajiInput(c: Context) = p(c).getBoolean("romaji_input", false)
     fun setRomajiInput(c: Context, v: Boolean) = p(c).edit().putBoolean("romaji_input", v).apply()
     const val DEFAULT_FLICK_DP = 22

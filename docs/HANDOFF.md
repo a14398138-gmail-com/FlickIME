@@ -6,13 +6,25 @@
 - FlickIME は作者 1 人（POCO F7）だけが使う、Android 用の日本語フリック IME。
 - 依頼ごとに次の流れで進めている:
   1. 変更する
-  2. `app/build.gradle.kts` の versionCode / versionName を 1 つ上げる（いまは 1.36）
+  2. `app/build.gradle.kts` の versionCode / versionName を 1 つ上げる（いまは 1.37）
   3. `./gradlew -q testDebugUnitTest assembleDebug` でテストとビルドを通す
   4. コミットして main に push する
   5. APK を作者に渡す
 - 会話は日本語でする。結論から書き、平易な言葉で説明する。
 - コミットメッセージは英語で書き、末尾に作業したモデルの Co-Authored-By 行を付ける。
 - `eval/`、`out/`、作者のログ（*.jsonl / *.txt）、ツイートで学習したモデルは、作者の私的なデータ。コミットにも返答にも書き写さない。
+
+## 1.37 = 確定直後の次の語の予測（ゼロクエリ、「他の OSS IME から」の 8）（12/08）
+- **何をするか:** 確定して読みが空になったら、その語のあとに前に打った語を候補バーに出す（Mozc の user_history_predictor の考え方）。タップするとその語を確定し、続けてその次の語を出す。キーを押す・カーソルを動かす（確定のエコー 400ms 以降）・モードを変えると消える。
+- **学習（`UserHistory.learnNext` / `nexts`、`CommitLearning.Word` / `learnPairs(before=)`）:** 変換の並べ替えに使う語ペア（`pairs`）とは別の表 `nexts`（「前の語 → 次の語の読みと表記 → 回数」）に覚える。変換の候補には一切使わないので、`one` などは変わらない（`golden.sh` で前後の候補の並びが全件一致）。覚えるのは、1 回の入力の中の隣り合う語と、前の入力の最後の語 → 次の入力の最初の語（間に何も入っていないとき＝入力開始時の文脈がその語で終わるとき。アプリは `CommitLearner`、評価器は `ReplayLearner` で同じ判定）。保存は `q` 行（5 列なので 1.36 以前は読み飛ばす）。最近覚えたものが後ろに来る順で保存し、出す順は回数→新しさ。
+- **出し方（`Converter.nextWords`）:** 文脈の末尾に一致する最長の「前の語」で引く。助詞・助動詞など辞書が予測に使わない品詞（`predict_ids.txt` にない左 ID）は出さない（作者が助詞の末尾予測を切っているため。`nextWordFilter = 1`）。1 打で済む語、ゴミ箱で消した語（`history.block`）も出さない。最大 6 個。📋・フローティング・定型文のボタンは残し、その右に並べる（直前にコピーしたチップがあるとき・パネルを開いているときは出さない）。設定「確定した直後に次の語を予測する」（既定オン）。ログの commit 行には `next_word: true` が付く。
+- **評価器（`PredEval`）:** 前の確定の直後（前のイベントが部分確定でなく、文脈がその表記で終わる）の対象と、途中で予測をタップした直後に、`nextWords` の見える分（バー幅 380 − ボタン 136 = 244dp、`ZQ_BAR_DP`）から、残りの読みと表記の先頭に一致する最長の語をタップする（1 打）。`zq=`（使った対象の割合）と `zq_taps=` を出す。`EVAL_ZQ=0` で従来と同じ数値（12/04 dev ksr 7.0%、12/07 dev 12.0%）。
+- **計測（dev、zenz なしの PredEval）:**
+  - 採用した設定: 12/04 `ksr 7.0% → 7.5%`（`ksr_new 2.8 → 3.3%`、`zq=3.2%`）、12/07 `ksr 12.0% → 12.8%`（`ksr_new 3.2 → 3.8%`、`zq=4.0%`）。`conv1` は同じ（67.7% / 67.9%）。
+  - 比べた設定（バー幅 380dp で計測）: 入力をまたぐ組だけ覚える 7.3 / 12.3%、2 回以上見た語だけ 7.3 / 12.4%、かな 1〜2 文字も出さない（filter=2）7.6 / 12.7%、**助詞・助動詞も出す（filter=0）7.9 / 13.7%**（244dp では 7.7 / 13.7%）。filter=0 の伸びは大きいが、作者の方針（助詞は出さない）に合わせて入れていない。作者が望めば `nextWordFilter = 0` にするだけ。
+  - test（採用した設定で 1 回だけ）: 12/04 `ksr 12.8% → 13.5%`（`ksr_new 4.5 → 5.0%`、`zq=3.3%`）、12/07 `ksr 7.1% → 7.7%`（`ksr_new -2.8 → -2.3%`、`zq=2.7%`）。`conv1` は同じ（71.7% / 66.4%）。
+  - テスト: `NextWordTest`（5 件）と `CommitLearningTest` の 2 件を追加し、計 120 件（110 件合格、10 件は `ZENZ_LIB` / `ZENZ_MODEL` 未設定のスキップ、失敗 0）。
+- **実機で確かめること:** 確定のエコーでバーが消えないか（400ms）、チャットで送信（⏎）した直後の表示、絵文字・📋 パネルとの重なり、候補をゴミ箱へ送ったときの残りの表示。
 
 ## 1.36 = 左手持ちパターン1・片手配置と寄せ位置（12/08, `174aca4`）
 - **片手持ち 12 キー配列と寄せ位置（`PadParams.kt` / `KeyboardView.kt` / `CommitLog.kt` / `SettingsActivity.kt` / `PadParamsTest.kt`）:**
@@ -297,7 +309,7 @@ ksr について（12/04 に調べた）:
 5. ~~zenz が迷った位置から別の文を作る（azooKey `ZenzCandidateEvaluator.swift` の evaluateAsIs → `zenzai.swift` → `FullInputProcessingWithPrefixConstraint.swift`。上位トークンの確率比 0.25 / 0.5）。~~ → 検証後不採用（`exp/i5-zenz-branch`: `N=1, ratio=0.25` で `AJIMEE +0.5 pt`・`taps 1.20→1.16` だが `log one=94.8%` 横ばい・`part vis 33.3→25.9%`）。
 6. 助詞を省いた言い方のつながりのボーナス（Mozc `converter/caching_connector.h` の ApplyBonus、既定 1000）。→ w6。
 7. zenz で次に打つかなを予測する（azooKey `ZenzInputTextGenerator.swift`、zenz-v3 のみ）。速さとノイズに注意。
-8. 確定直後の次の語（ゼロクエリ、Mozc `user_history_predictor.cc` の LookupEntry、1 語に最大 6 個）。測るには PredEval に「空の読みで候補をタップ」を足す必要がある。作者は助詞の末尾予測を切っているので、助詞は出さない。
+8. ~~確定直後の次の語（ゼロクエリ、Mozc `user_history_predictor.cc` の LookupEntry、1 語に最大 6 個）。~~ → **1.37 で採用**（PredEval に「確定直後の空の読みで候補をタップ」を追加。助詞・助動詞は出さない）。
 9. ~~区切り方が最良の文と同じ別の文は、文字数の予算内だけバーに出す（Mozc の kSingleSegmentCharCoverage=12）。~~ → **1.15 で採用済み**（`singleSegmentCharBudget = 10`＋非接戦時の別 1 語目後回し）。
 10. ~~品詞の組み合わせで崩れた候補を落とす（Mozc `converter/candidate_filter.cc`: 接頭詞と後ろの語の不一致、音便と後ろの語の不一致、コスト差 6907 超かつ構造コスト 1151 超）。~~ → **1.15 で採用済み**（`ALT_STRUCTURE_GAP = 1500` で末尾 `DEFERRED_ALT` へ移動）。
 11. 以前の調査から: 学習の日数減衰（azooKey `LearningMemory.swift`）、出したのに選ばれない予測を引っ込める（Mozc MaybeRemoveUnselectedHistory）、zenz の推論の打ち切りと休止（Karukan）。zenz の再ランクで学習語を下げない（azooKey learningPriority）は、12/04 のログでは効く余地が 2 件しかなかった。

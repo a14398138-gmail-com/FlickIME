@@ -1871,6 +1871,61 @@ class Converter(
         return out.values.toList()
     }
 
+    /** Words offered right after a commit, before anything is typed (zero query, Mozc's next-word prediction). */
+    var nextWordPredictions = (System.getenv("EVAL_ZQ") ?: "1") == "1"
+    /** Learn what comes after a word ([UserHistory.learnNext]). */
+    var nextWordLearning = (System.getenv("EVAL_ZQ_LEARN") ?: "1") == "1"
+    /** Also learn the next words inside one composition (a sentence's words), not only from one composition to the next. */
+    var nextWordWithin = (System.getenv("EVAL_ZQ_WITHIN") ?: "1") == "1"
+    var nextWordLimit = System.getenv("EVAL_ZQ_LIMIT")?.toInt() ?: 6
+    /** How often a word must have come next before it is offered. */
+    var nextWordMinCount = System.getenv("EVAL_ZQ_MIN")?.toInt() ?: 1
+    /**
+     * Which next words are not offered: 0 = none left out, 1 = particles / auxiliaries and other words the
+     * dictionary does not predict (by part of speech; the author turned particle endings off), 2 = also plain
+     * kana of 1–2 characters. PredEval dev ksr (12/04 / 12/07 logs): off 7.0 / 12.0%, 0: 7.9 / 13.7%,
+     * 1: 7.6 / 12.8%, 2: 7.6 / 12.7%; learning only from one composition to the next: 7.3 / 12.3%;
+     * at least 2 sightings: 7.3 / 12.4%.
+     */
+    var nextWordFilter = System.getenv("EVAL_ZQ_FILTER")?.toInt() ?: 1
+
+    /**
+     * Words that came right after the word [context] ends with (the longest such word): the user's own
+     * history only, most often first, then most recent. Each is a prediction of its whole reading that
+     * consumes nothing of the (empty) reading.
+     */
+    fun nextWords(context: String, limit: Int = nextWordLimit): List<Candidate> {
+        if (!nextWordPredictions || context.isEmpty()) return emptyList()
+        var w1: String? = null
+        for (k in minOf(context.length, 20) downTo 1) {
+            val s = context.substring(context.length - k)
+            if (history.hasNexts(s)) { w1 = s; break }
+        }
+        if (w1 == null) return emptyList()
+        val out = ArrayList<Candidate>(limit)
+        for ((r, s, n) in history.nexts(w1)) {
+            if (out.size >= limit || n < nextWordMinCount) break
+            // one key press saves nothing over the tap
+            if (Kana.keyStates(r).size < 2 || out.any { it.surface == s }) continue
+            if (history.isBlocked(r, s) || notNextWord(r, s)) continue
+            out.add(Candidate(s, 0, Candidate.Kind.PREDICTION, fullReading = r).also { it.source = Candidate.Source.NEXT_WORD })
+        }
+        return out
+    }
+
+    private fun notNextWord(r: String, s: String): Boolean {
+        if (nextWordFilter <= 0) return false
+        val allowed = predictAllowed
+        if (allowed != null && r.length <= dict.maxReadingLen) {
+            val e = dict.entry(r, 0, r.length, s)
+            if (e >= 0) {
+                val id = dict.lid(e)
+                if (id < 0 || id >= allowed.size || !allowed[id]) return true
+            }
+        }
+        return nextWordFilter >= 2 && s == r && s.length <= 2
+    }
+
     /** Complete the word still being typed at the end of a longer reading (きょうはさぶえ → 今日はサブエージェント). */
     var tailPredictions = (System.getenv("EVAL_TAIL") ?: "1") == "1"
     var tailMin = System.getenv("EVAL_TAIL_MIN")?.toInt() ?: 2

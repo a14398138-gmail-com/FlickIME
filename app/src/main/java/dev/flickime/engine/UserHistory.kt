@@ -20,6 +20,14 @@ class UserHistory {
     /** Two-level lookup caches so score() / pair() avoid allocating "$r\t$s" keys on hot paths. */
     private val scoreByReading = HashMap<String, HashMap<String, Int>>()
     private val pairByFirst = HashMap<String, HashMap<String, Int>>()
+    /**
+     * What came right after a word, with the next word's reading: "w1\treading\tsurface" -> count. Learned
+     * inside a composition and across two compositions typed one after the other; only for the predictions
+     * shown right after a commit ([Converter.nextWords]), never for ranking conversions (that is [pairs]).
+     */
+    private val nexts = HashMap<String, Int>()
+    /** w1 -> ("reading\tsurface" -> count), least recently learned first. */
+    private val nextByFirst = HashMap<String, LinkedHashMap<String, Int>>()
 
     @Volatile var version = 0
         private set
@@ -66,6 +74,22 @@ class UserHistory {
         }
     }
 
+    /** [rest] = "reading\tsurface"; a (re)learned entry moves to the end (most recent). */
+    private fun syncNext(w1: String, rest: String) {
+        val v = nexts["$w1\t$rest"]
+        val inner = nextByFirst[w1]
+        if (v == null || v <= 0) {
+            inner?.let {
+                it.remove(rest)
+                if (it.isEmpty()) nextByFirst.remove(w1)
+            }
+        } else {
+            val m = inner ?: LinkedHashMap<String, Int>().also { nextByFirst[w1] = it }
+            m.remove(rest)
+            m[rest] = v
+        }
+    }
+
     @Synchronized fun has(reading: String) = reading in readings
     @Synchronized fun isEmpty() = pos.isEmpty() && neg.isEmpty()
     @Synchronized fun hasPairs() = pairs.isNotEmpty()
@@ -79,6 +103,24 @@ class UserHistory {
     @Synchronized fun score(reading: String, surface: String): Int = scoreByReading[reading]?.get(surface) ?: 0
 
     @Synchronized fun pair(w1: String, w2: String): Int = pairByFirst[w1]?.get(w2) ?: 0
+
+    @Synchronized fun hasNexts(w1: String) = w1 in nextByFirst
+
+    /** How often (reading, surface) came right after [w1]. */
+    @Synchronized fun next(w1: String, reading: String, surface: String): Int = nextByFirst[w1]?.get("$reading\t$surface") ?: 0
+
+    /** What came right after [w1]: (reading, surface, count), most often first, then most recent first. */
+    @Synchronized fun nexts(w1: String): List<Triple<String, String, Int>> {
+        val m = nextByFirst[w1] ?: return emptyList()
+        val out = ArrayList<Triple<String, String, Int>>(m.size)
+        for ((rest, v) in m) {
+            val tab = rest.indexOf('\t')
+            out.add(Triple(rest.substring(0, tab), rest.substring(tab + 1), v))
+        }
+        out.reverse()
+        out.sortByDescending { it.third } // stable: the more recent stays first among equal counts
+        return out
+    }
 
     @Synchronized fun isBlocked(reading: String, surface: String) = blocked.isNotEmpty() && key(reading, surface) in blocked
 
@@ -131,6 +173,14 @@ class UserHistory {
         syncPair(w1, w2)
     }
 
+    /** (reading, surface) came right after the word [w1]. */
+    @Synchronized fun learnNext(w1: String, reading: String, surface: String, undo: Undo? = null) {
+        if (!ok(w1, reading, surface)) return
+        val k = "$w1\t$reading\t$surface"
+        set(nexts, k, (nexts[k] ?: 0) + 1, undo)
+        syncNext(w1, "$reading\t$surface")
+    }
+
     /**
      * Takes back what [undo] recorded. Applied as differences, not by restoring old values, so what later
      * commits taught stays when an earlier commit is taken back afterwards (a word typed again later).
@@ -143,7 +193,11 @@ class UserHistory {
             if (tab > 0) {
                 val a = s.k.substring(0, tab)
                 val b = s.k.substring(tab + 1)
-                if (s.m === pairs) syncPair(a, b) else syncScore(a, b)
+                when {
+                    s.m === pairs -> syncPair(a, b)
+                    s.m === nexts -> syncNext(a, b)
+                    else -> syncScore(a, b)
+                }
             }
         }
         undo.steps.clear()
@@ -152,7 +206,7 @@ class UserHistory {
 
     @Synchronized fun clear() {
         pos.clear(); neg.clear(); pairs.clear(); readings.clear(); byReading.clear(); blocked.clear()
-        scoreByReading.clear(); pairByFirst.clear()
+        scoreByReading.clear(); pairByFirst.clear(); nexts.clear(); nextByFirst.clear()
         version++
     }
 
@@ -169,6 +223,15 @@ class UserHistory {
             val inner = pit.next()
             inner.remove(surface)
             if (inner.isEmpty()) pit.remove()
+        }
+        val rest = "$reading\t$surface"
+        nexts.keys.removeAll { it.startsWith("$surface\t") || it.endsWith("\t$rest") }
+        nextByFirst.remove(surface)
+        val nit = nextByFirst.values.iterator()
+        while (nit.hasNext()) {
+            val inner = nit.next()
+            inner.remove(rest)
+            if (inner.isEmpty()) nit.remove()
         }
         version++
         return had
@@ -205,6 +268,11 @@ class UserHistory {
         val keepPairs = if (pairs.size > 60000) pairs.filterValues { it > 1 } else pairs
         keepPairs.forEach { (k, v) -> append("b\t").append(k).append('\t').append(v).append('\n') }
         blocked.forEach { k -> append("x\t").append(k).append("\t1\n") }
+        // 5 fields, so versions before 1.37 skip these lines; written least recent first so loading keeps the order
+        val minNext = if (nexts.size > 60000) 2 else 1
+        for ((w1, m) in nextByFirst) for ((rest, v) in m) {
+            if (v >= minNext) append("q\t").append(w1).append('\t').append(rest).append('\t').append(v).append('\n')
+        }
     }
 
     @Synchronized fun load(text: String) {
@@ -213,6 +281,14 @@ class UserHistory {
         if (lines.firstOrNull() == "#v2") {
             for (line in lines.drop(1)) {
                 val p = line.split('\t')
+                if (p.size == 5 && p[0] == "q") {
+                    val v = p[4].toIntOrNull() ?: continue
+                    if (v <= 0 || !ok(p[1], p[2], p[3])) continue
+                    val rest = "${p[2]}\t${p[3]}"
+                    nexts["${p[1]}\t$rest"] = v
+                    nextByFirst.getOrPut(p[1]) { LinkedHashMap() }.let { it.remove(rest); it[rest] = v }
+                    continue
+                }
                 if (p.size != 4) continue
                 val v = p[3].toIntOrNull() ?: continue
                 when (p[0]) {

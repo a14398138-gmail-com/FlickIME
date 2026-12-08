@@ -52,14 +52,30 @@ object PredEval {
         }
 
         var simCost = 0; var simBase = 0
+        var zqTaps = 0; var zqTargets = 0
         /**
          * Simulated key presses for entering [surface] (reading [reading]) after [ctx0], on the 12-key pad:
          * one press per kana, plus one per ゛ / ゜ / 小 (じ = し + ゛), and the candidates are looked at after
          * every press, so the states before a ゛ (まし on the way to まじ) count too.
+         * Right after a commit ([afterCommit], and after every prediction tapped on the way) the words shown
+         * before anything is typed ([Converter.nextWords]) are looked at too.
          */
-        fun simulate(reading: String, surface: String, ctx0: String): Int {
+        fun simulate(reading: String, surface: String, ctx0: String, afterCommit: Boolean = false): Int {
             var r = reading; var sf = surface; var ctx = ctx0; var cost = 0
+            var zeroQuery = afterCommit; var usedZq = false
             outer@ while (r.isNotEmpty()) {
+                if (zeroQuery) {
+                    val next = conv.nextWords(ctx)
+                    val pick = next.take(if (bar > 0) minOf(bar, next.size) else ConvEval.visibleCount(next, ConvEval.nextWordBarDp)).filter {
+                        it.fullReading != null && r.startsWith(it.fullReading) && sf.startsWith(it.surface) &&
+                            Kana.keyStates(it.fullReading).size >= 2
+                    }.maxByOrNull { it.fullReading!!.length }
+                    if (pick != null) {
+                        cost++; zqTaps++; usedZq = true
+                        r = r.substring(pick.fullReading!!.length); sf = sf.substring(pick.surface.length); ctx += pick.surface
+                        continue@outer
+                    }
+                }
                 val states = Kana.keyStates(r)
                 for ((si, typed) in states.withIndex()) {
                     cost++
@@ -71,6 +87,7 @@ object PredEval {
                         if (pick != null) {
                             cost++
                             r = r.substring(pick.fullReading!!.length); sf = sf.substring(pick.surface.length); ctx += pick.surface
+                            zeroQuery = true // the tap committed it: the bar shows the next words
                             continue@outer
                         }
                     } else {
@@ -81,8 +98,11 @@ object PredEval {
                     }
                 }
             }
+            if (usedZq) zqTargets++
             return cost
         }
+        // the previous commit: the bar shows next words for a target only right after a composition ended
+        var prevSurface = ""; var prevPartial = true
 
         // a commit whose text was committed before (a retyped line) is mostly saved by the user's own history;
         // new text is reported apart so a change in how much the author repeats does not read as a regression
@@ -105,7 +125,8 @@ object PredEval {
                     if (shown.any { it.kind == Candidate.Kind.PREDICTION && it.surface == e.surface }) { firstAt = k; break }
                 }
                 if (firstAt > 0) { hit++; saved += n - firstAt; if (firstAt == 1) first1++ }
-                val sim = simulate(e.reading, e.surface, e.ctx)
+                val afterCommit = !prevPartial && prevSurface.isNotEmpty() && e.ctx.endsWith(prevSurface)
+                val sim = simulate(e.reading, e.surface, e.ctx, afterCommit)
                 simCost += sim; simBase += n + 1
                 if (e.surface !in seenSurfaces) { newCost += sim; newBase += n + 1; newTargets++ }
                 fullCands = conv.candidates(e.reading, e.ctx)
@@ -115,11 +136,12 @@ object PredEval {
             }
             seenSurfaces.add(e.surface)
             learner.learn(e, if (!e.partial) fullCands else null)
+            prevSurface = e.surface; prevPartial = e.partial
         }
         out?.writeText(detail.toString())
         fun pct(a: Int, b: Int) = "%.1f%%".format(100.0 * a / maxOf(b, 1))
         return ("PREDEVAL split=$split targets=$targets ksr=${"%.1f%%".format(100.0 * (simBase - simCost) / simBase)} ksr_new=${"%.1f%%".format(100.0 * (newBase - newCost) / maxOf(newBase, 1))} new=${pct(newTargets, targets)} saved=${pct(saved, keys)} hit=${pct(hit, targets)} first1=${pct(first1, targets)} " +
-            "conv1=${pct(conv1, targets)} time=${(System.nanoTime() - t0) / 1_000_000}ms")
+            "conv1=${pct(conv1, targets)} zq=${pct(zqTargets, targets)} zq_taps=$zqTaps time=${(System.nanoTime() - t0) / 1_000_000}ms")
 
     }
 

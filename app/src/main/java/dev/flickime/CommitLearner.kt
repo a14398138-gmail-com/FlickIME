@@ -27,6 +27,8 @@ class CommitLearner(private val host: Host) {
         val appPackage: String
         /** Appends a line to the commit log (when logging is on). */
         fun log(ev: JSONObject)
+        /** The editor's text before the composition being typed (before its first commit). */
+        val compositionContext: String
     }
 
     /** The history changed since it was last saved. */
@@ -76,10 +78,13 @@ class CommitLearner(private val host: Host) {
     }
 
     /** Words committed so far in the current composition; adjacent pairs are learned at its end. */
-    private val compWords = ArrayList<String>()
+    private val compWords = ArrayList<CommitLearning.Word>()
+    /** The last word of the previous composition (what the next one may follow), and of the one right before this one. */
+    private var lastWord: CommitLearning.Word? = null
+    private var before: CommitLearning.Word? = null
 
-    /** The composition was dropped: its words are not learned as pairs. */
-    fun clearPairs() = compWords.clear()
+    /** The composition was dropped (or the field closed): its words are not learned as pairs. */
+    fun clearPairs() { compWords.clear(); lastWord = null; before = null }
 
     /** (5) Which commits the user deletes or types again: what they taught is taken back. */
     val corrections = CorrectionTracker(object : CorrectionTracker.Sink {
@@ -143,7 +148,7 @@ class CommitLearner(private val host: Host) {
     /** The composition is done: the word built from its parts and the word pairs ([entry]: its last commit). */
     fun compositionDone(entry: CorrectionTracker.Commit?) {
         val added = finishCompound()
-        if (entry != null) { entry.dictWord = added; learnPairs(entry.undo) } else compWords.clear()
+        if (entry != null) { entry.dictWord = added; learnPairs(entry.undo) } else clearPairs()
     }
 
     /** The editor's text on both sides of the cursor (to see whether an earlier commit is still there). */
@@ -156,6 +161,11 @@ class CommitLearner(private val host: Host) {
     private fun learnFrom(c: Candidate, consumedReading: String, rank: Int, candidates: List<Candidate>): UserHistory.Undo {
         val undo = UserHistory.Undo()
         val conv = Engine.converter ?: return undo
+        // the first commit of a composition: does it follow the previous composition with nothing in between?
+        if (compWords.isEmpty()) {
+            val ctx = host.compositionContext
+            before = lastWord?.takeIf { ctx.isNotEmpty() && ctx.endsWith(it.surface) }
+        }
         compWords.addAll(CommitLearning.learn(conv, c, consumedReading, rank, candidates, undo))
         historyDirty = true
         return undo
@@ -163,7 +173,9 @@ class CommitLearner(private val host: Host) {
 
     private fun learnPairs(undo: UserHistory.Undo) {
         val conv = Engine.converter ?: return
-        CommitLearning.learnPairs(conv, compWords, undo)
+        CommitLearning.learnPairs(conv, compWords, undo, before)
+        lastWord = compWords.lastOrNull()
+        before = null
         compWords.clear()
     }
 

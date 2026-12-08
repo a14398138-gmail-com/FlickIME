@@ -6,6 +6,9 @@ package dev.flickime.engine
  * short plain kana, penalties on passed-over top candidates, and adjacent word pairs.
  */
 object CommitLearning {
+    /** A committed word: what was typed for it and what it became. */
+    data class Word(val reading: String, val surface: String)
+
     /**
      * Applies what committing [c] (picked at [rank] of [candidates]; -1 = plain kana with ⏎) for
      * [consumedReading] teaches to [conv], recording undo steps in [undo] when supplied.
@@ -18,7 +21,7 @@ object CommitLearning {
         rank: Int,
         candidates: List<Candidate> = emptyList(),
         undo: UserHistory.Undo? = null,
-    ): List<String> {
+    ): List<Word> {
         val h = conv.history
         val segs = c.segments
         when {
@@ -45,23 +48,34 @@ object CommitLearning {
             val top = candidates.firstOrNull { it.consumed == c.consumed }
             if (top != null && top.surface != c.surface) h.penalize(consumedReading, top.surface, undo)
         }
-        return if (segs != null && c.kind == Candidate.Kind.SENTENCE) sentenceWords(segs, consumedReading, conv) else listOf(c.surface)
+        if (segs != null && c.kind == Candidate.Kind.SENTENCE) return sentenceWords(segs, consumedReading, conv)
+        val learned = if (c.kind == Candidate.Kind.PREDICTION && c.fullReading != null) c.fullReading else consumedReading
+        return listOf(Word(learned, c.surface))
     }
 
     /** The words of an accepted sentence that are worth learning (also as word pairs). */
-    fun sentenceWords(segs: List<Pair<Int, String>>, reading: String, conv: Converter): List<String> {
-        val out = ArrayList<String>(segs.size)
+    fun sentenceWords(segs: List<Pair<Int, String>>, reading: String, conv: Converter): List<Word> {
+        val out = ArrayList<Word>(segs.size)
         var off = 0
         for ((len, surf) in segs) {
             if (off + len > reading.length) break
-            if (conv.worthLearning(reading.substring(off, off + len), surf)) out.add(surf)
+            val r = reading.substring(off, off + len)
+            if (conv.worthLearning(r, surf)) out.add(Word(r, surf))
             off += len
         }
         return out
     }
 
-    /** Learns adjacent word pairs from a completed composition. */
-    fun learnPairs(conv: Converter, words: List<String>, undo: UserHistory.Undo? = null) {
-        for (i in 1 until words.size) conv.history.learnPair(words[i - 1], words[i], undo)
+    /**
+     * Learns adjacent word pairs from a completed composition, and what came after each word for the
+     * predictions shown right after a commit; [before] = the last word of the composition typed right
+     * before this one (nothing in between), if any.
+     */
+    fun learnPairs(conv: Converter, words: List<Word>, undo: UserHistory.Undo? = null, before: Word? = null) {
+        val h = conv.history
+        for (i in 1 until words.size) h.learnPair(words[i - 1].surface, words[i].surface, undo)
+        if (!conv.nextWordLearning) return
+        if (before != null && words.isNotEmpty()) h.learnNext(before.surface, words[0].reading, words[0].surface, undo)
+        if (conv.nextWordWithin) for (i in 1 until words.size) h.learnNext(words[i - 1].surface, words[i].reading, words[i].surface, undo)
     }
 }

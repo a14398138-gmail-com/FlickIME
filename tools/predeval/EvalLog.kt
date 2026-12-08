@@ -59,11 +59,16 @@ object EvalLog {
 
     /** Replays commit learning the way [dev.flickime.CommitLearner] does on the phone. */
     class ReplayLearner(private val conv: Converter) {
-        private val compWords = ArrayList<String>()
+        private val compWords = ArrayList<CommitLearning.Word>()
+        /** The last word of the previous composition, and of the one before the current composition if it came right before. */
+        private var lastWord: CommitLearning.Word? = null
+        private var before: CommitLearning.Word? = null
 
         fun learn(e: Event, shown: List<Candidate>? = null) {
-            if (e.reading.isEmpty()) { compWords.clear(); return }
-            if (compWords.isNotEmpty() && !e.ctx.endsWith(compWords.last())) compWords.clear()
+            if (e.reading.isEmpty()) { compWords.clear(); lastWord = null; return }
+            if (compWords.isNotEmpty() && !e.ctx.endsWith(compWords.last().surface)) compWords.clear()
+            // as on the phone: the composition starts right after the previous one ended (CommitLearner)
+            if (compWords.isEmpty()) before = lastWord?.takeIf { e.ctx.isNotEmpty() && e.ctx.endsWith(it.surface) }
             val (cand, rank, cands) = when {
                 e.kind == Candidate.Kind.PREDICTION -> Triple(
                     Candidate(e.surface, e.reading.length, Candidate.Kind.PREDICTION, fullReading = e.reading),
@@ -94,7 +99,8 @@ object EvalLog {
             }
             compWords.addAll(CommitLearning.learn(conv, cand, e.reading, rank, cands))
             if (!e.partial) {
-                CommitLearning.learnPairs(conv, compWords)
+                CommitLearning.learnPairs(conv, compWords, before = before)
+                lastWord = compWords.lastOrNull()
                 compWords.clear()
             }
         }

@@ -47,11 +47,14 @@ object ConvEval {
      * How many leading candidates can be seen and tapped without scrolling: the first always, the others
      * when at least 48 dp of them is on screen (a long sentence can run past the edge and still be read).
      */
-    fun visibleCount(cands: List<Candidate>): Int {
+    fun visibleCount(cands: List<Candidate>, bar: Float = barDp): Int {
         var x = 0f; var n = 0
-        for (c in cands) { if (n > 0 && x + 48f > barDp) break; x += width(c.surface); n++ }
+        for (c in cands) { if (n > 0 && x + 48f > bar) break; x += width(c.surface); n++ }
         return n
     }
+
+    /** The bar right after a commit: the 📋 / float / snippet buttons (48 + 44 + 44 dp) stay at its left. */
+    val nextWordBarDp = System.getenv("ZQ_BAR_DP")?.toFloat() ?: (barDp - 136f)
 
     fun converter(assets: File): Converter = Converter(
         Dictionary(map(File(assets, "dict.bin")), map(File(assets, "conn.bin"))),
