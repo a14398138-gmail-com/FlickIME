@@ -32,7 +32,7 @@ class Converter(
 
     /** How much the language model counts against the dictionary costs when ranking sentences. */
     var lmWeight = DEFAULT_LM_WEIGHT
-        set(v) { field = v; synchronized(this) { cache.clear(); zenzCache.clear(); zenzSlipCache.clear() } }
+        set(v) { field = v; synchronized(this) { cache.clear(); zenzCache.clear(); zenzSlipCache.clear(); slipCache.clear(); slipListCache.clear() } }
 
     /**
      * [entry] >= 0 points into the system dictionary; otherwise [text] holds the surface.
@@ -542,18 +542,50 @@ class Converter(
         return v
     }
 
-    private fun lmScore(nodes: List<Node>, reading: String): Int {
-        val m = lm ?: return 0
-        val stamp = ensureLmCache(m)
+    /**
+     * The word the user committed last (the learner sets it). While the text before the composition ends with it, the
+     * language model reads a sentence as following that word instead of starting one ([leftContext]).
+     */
+    @Volatile var leftWord: CommitLearning.Word? = null
+    /**
+     * 0 = sentences always start fresh; 1 = the left word (when the LM knows it) is the first word's bigram context,
+     * and the user's pair (left word, first word) counts as the pairs inside a sentence do; 2 = as 1, but the n-gram
+     * cost is the better of the two starts. Off: the context applies to about half the commits of the author's log
+     * (12/04 / 12/07 dev 55 / 44%), but zenz already reads the text before the composition, so the conversions did
+     * not get better (one 95.3 / 94.3 → 95.3 / 94.3, top1 87.4 / 86.1 → 87.4 / 85.9 with 2 and without the pairs; zenz
+     * off: one ±0.2, top1 ±0.5 in every mode).
+     */
+    var leftContext = System.getenv("EVAL_LEFT_CONTEXT")?.toInt() ?: 0
+    /** The user's pair (left word, first word) counts ([leftContext] 1 and 2). */
+    var leftPairs = (System.getenv("EVAL_LEFT_PAIRS") ?: "1") == "1"
+    /** The n-gram reads a sentence after the left word at all (else only [leftPairs]). */
+    var leftLm = (System.getenv("EVAL_LEFT_LM") ?: "1") == "1"
+
+    /** The left word for a sentence typed after [context]: its surface and its LM hash (0 when the LM lacks it). */
+    private class Left(val surface: String, val hash: Long) {
+        val key get() = "\u0001" + surface + "\u0001" + hash
+    }
+
+    private fun leftOf(context: String): Left? {
+        if (leftContext == 0 || context.isEmpty()) return null
+        val w = leftWord ?: return null
+        if (w.surface.isEmpty() || !context.endsWith(w.surface)) return null
+        val h = LanguageModel.hash(w.surface, w.reading)
+        val known = leftLm && lm?.knows(h) == true
+        if (!known && (!leftPairs || history.isEmpty() || !history.hasPairs())) return null
+        return Left(w.surface, if (known) h else 0L)
+    }
+
+    /** n-gram cost of a sentence's words ([hashes]), from the start of a sentence or after the word [left] (bigram). */
+    private inline fun ngramCost(m: LanguageModel, stamp: Int, n: Int, reading: String, left: Long, hashAt: (Int) -> Long, nodeAt: (Int) -> Node?): Int {
         var c = 0
         var prev2 = 0L
-        var prev = LanguageModel.BOS
+        var prev = if (left != 0L) left else LanguageModel.BOS
         var prevNode: Node? = null
-        var first = true
-        val n = nodes.size
+        var first = left == 0L
         for (i in 0 until n) {
-            val nd = nodes[i]
-            val h = hashOf(nd, reading)
+            val nd = nodeAt(i)
+            val h = hashAt(i)
             c += if (first) cachedBosBigram(m, stamp, h, nd, reading)
                 else cachedTrigram(m, stamp, prev2, prev, h, prevNode, nd, reading)
             first = false
@@ -561,49 +593,44 @@ class Converter(
         }
         c += if (first) cachedBosBigram(m, stamp, LanguageModel.EOS, null, reading)
             else cachedTrigram(m, stamp, prev2, prev, LanguageModel.EOS, prevNode, null, reading, m.eosUniIdx)
+        return c
+    }
+
+    private inline fun startCost(m: LanguageModel, stamp: Int, n: Int, reading: String, left: Left?, hashAt: (Int) -> Long, nodeAt: (Int) -> Node?): Int {
+        if (left == null || left.hash == 0L) return ngramCost(m, stamp, n, reading, 0L, hashAt, nodeAt)
+        val after = ngramCost(m, stamp, n, reading, left.hash, hashAt, nodeAt)
+        return if (leftContext == 2) minOf(ngramCost(m, stamp, n, reading, 0L, hashAt, nodeAt), after) else after
+    }
+
+    private inline fun pairBonus(n: Int, left: Left?, surfaceAt: (Int) -> String): Int {
+        if (history.isEmpty() || !history.hasPairs() || n == 0) return 0
         var bonus = 0
-        if (!history.isEmpty() && history.hasPairs() && n >= 2) {
-            var prevSurface = surfaceOf(nodes[0])
-            for (i in 1 until n) {
-                val s = surfaceOf(nodes[i])
-                bonus += minOf(history.pair(prevSurface, s), 5) * PAIR_BONUS
-                prevSurface = s
-            }
+        var prevSurface = if (leftPairs) left?.surface else null
+        for (i in 0 until n) {
+            val s = surfaceAt(i)
+            if (prevSurface != null) bonus += minOf(history.pair(prevSurface, s), 5) * PAIR_BONUS
+            prevSurface = s
         }
-        return (c * lmWeight).toInt() - bonus
+        return bonus
+    }
+
+    private fun lmScore(nodes: List<Node>, reading: String, left: Left? = null): Int {
+        val m = lm ?: return 0
+        val stamp = ensureLmCache(m)
+        val n = nodes.size
+        val c = startCost(m, stamp, n, reading, left, { hashOf(nodes[it], reading) }, { nodes[it] })
+        return (c * lmWeight).toInt() - pairBonus(n, left) { surfaceOf(nodes[it]) }
     }
 
     /** [lmScore] of a sentence given as its words (readingLength, surface). */
-    private fun lmScoreOf(segs: List<Pair<Int, String>>, reading: String): Int {
+    private fun lmScoreOf(segs: List<Pair<Int, String>>, reading: String, left: Left? = null): Int {
         val m = lm ?: return 0
         val stamp = ensureLmCache(m)
-        var c = 0
-        var prev2 = 0L
-        var prev = LanguageModel.BOS
-        var first = true
-        var off = 0
         val n = segs.size
-        for (i in 0 until n) {
-            val (len, surf) = segs[i]
-            val h = LanguageModel.hash(surf, reading, off, off + len)
-            off += len
-            c += if (first) cachedBosBigram(m, stamp, h, null, reading)
-                else cachedTrigram(m, stamp, prev2, prev, h, null, null, reading)
-            first = false
-            prev2 = prev; prev = h
-        }
-        c += if (first) cachedBosBigram(m, stamp, LanguageModel.EOS, null, reading)
-            else cachedTrigram(m, stamp, prev2, prev, LanguageModel.EOS, null, null, reading, m.eosUniIdx)
-        var bonus = 0
-        if (!history.isEmpty() && history.hasPairs() && n >= 2) {
-            var prevSurface = segs[0].second
-            for (i in 1 until n) {
-                val s = segs[i].second
-                bonus += minOf(history.pair(prevSurface, s), 5) * PAIR_BONUS
-                prevSurface = s
-            }
-        }
-        return (c * lmWeight).toInt() - bonus
+        val offs = IntArray(n + 1)
+        for (i in 0 until n) offs[i + 1] = offs[i] + segs[i].first
+        val c = startCost(m, stamp, n, reading, left, { LanguageModel.hash(segs[it].second, reading, offs[it], offs[it + 1]) }, { null })
+        return (c * lmWeight).toInt() - pairBonus(n, left) { segs[it].second }
     }
 
     private val cache = object : LinkedHashMap<String, List<Sentence>>(32, 0.75f, true) {
@@ -643,6 +670,8 @@ class Converter(
 
     /** zenz judges slip repairs ([slipRepair]): the repair is scored with the reading as it was meant. */
     var zenzSlipFixes = (System.getenv("EVAL_ZENZ_SLIPS") ?: "1") == "1"
+        // a verdict made with the switch the other way must not stand (it is not part of the key)
+        set(v) { if (field != v) { field = v; synchronized(this) { zenzSlipCache.clear() } } }
     /** How much more natural (n-gram) a repair must read to be shown to zenz at all (looser than [slipPenalty]). */
     var zenzSlipGate = System.getenv("EVAL_ZENZ_SLIP_GATE")?.toInt() ?: 0
     /**
@@ -655,9 +684,26 @@ class Converter(
      */
     var zenzSlipShow = System.getenv("EVAL_ZENZ_SLIP_SHOW")?.toFloat() ?: -1f
     var zenzSlipFirst = System.getenv("EVAL_ZENZ_SLIP_FIRST")?.toFloat() ?: 3f
+    /**
+     * How many repairs (distinct conversions, best n-gram first) zenz scores; it offers the one it finds most natural
+     * (the n-gram's best is often not the one meant: ひほん → 資本 before 日本). 3 instead of 1, dev 12/04 / 12/07: in the
+     * top two 48.4 / 50.2 → 51.9 / 51.7% (forgotten mark), 40.2 / 40.9 → 44.6 / 45.2% (neighbouring key), 60.7 / 61.6 →
+     * 61.6 / 61.3% (ま / わ ⇄ ゛); a wrong repair for 2.4 / 3.0 → 2.7 / 3.0% of correctly typed readings. 4 with
+     * [flickSlipPenalty] on: about 0.5 pt more of each kind in the top two, but zenz's ranking (which waits for the
+     * repairs' verdict) takes 8-12% longer than with 1 (AJIMEE / casual), 3 only 2-3%.
+     */
+    var zenzSlipCandidates = System.getenv("EVAL_ZENZ_SLIP_K")?.toInt() ?: 3
 
-    /** What zenz made of the best slip repair of a reading: [margin] = its total minus the best sentence's. */
-    private class ZenzSlip(val missed: Set<Int>, val repair: Sentence?, val margin: Float, val gain: Int = 0)
+    /**
+     * What zenz made of the slip repairs of a reading: the one it liked best, [margin] = its total minus the best
+     * sentence's, its n-gram [gain]; [tried] = every repair it scored, n-gram order.
+     */
+    private class ZenzSlip(
+        val missed: Set<Int>, val repair: Sentence?, val margin: Float, val gain: Int = 0,
+        val tried: List<TriedRepair> = emptyList(),
+    )
+    /** For evaluation: a repair zenz scored: its conversion, its margin over the best sentence, its n-gram gain, its reading. */
+    data class TriedRepair(val surface: String, val margin: Float, val gain: Int, val reading: String)
     // larger than zenzCache, so a ranked reading never loses its repair verdict first
     private val zenzSlipCache = object : LinkedHashMap<String, ZenzSlip>(64, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ZenzSlip>?) = size > 48
@@ -665,18 +711,25 @@ class Converter(
 
     private fun checkVersion() {
         val v = history.version.toLong() * 1_000_003L + userDict.version
-        if (v != cacheVersion) { cache.clear(); zenzCache.clear(); zenzSlipCache.clear(); surplus.clear(); synchronized(phraseCache) { phraseCache.clear() }; cacheVersion = v }
+        if (v != cacheVersion) {
+            cache.clear(); zenzCache.clear(); zenzSlipCache.clear(); surplus.clear()
+            // repairs are scored with the user's pairs too
+            slipCache.clear(); slipListCache.clear()
+            synchronized(phraseCache) { phraseCache.clear() }
+            cacheVersion = v
+        }
     }
 
-    /** zenz results depend on the text before the composition, so it is part of the key. */
-    private fun zkey(reading: String, context: String) = context.takeLast(40) + "\u0000" + reading
+    /** zenz results depend on the text before the composition (and the n-gram's [leftWord]), so it is part of the key. */
+    private fun zkey(reading: String, context: String, left: Left? = leftOf(context)) =
+        context.takeLast(40) + "\u0000" + reading + (left?.key ?: "")
 
     /** Whole-reading conversions, best first (zenz order when it has run for this reading in this context). */
     @Synchronized fun sentences(reading: String, context: String = ""): List<Sentence> {
         if (reading.isEmpty()) return emptyList()
         checkVersion()
         zenzCache[zkey(reading, context)]?.let { return it }
-        return ngramSentences(reading)
+        return ngramSentences(reading, leftOf(context))
     }
 
     /** Has zenz already ranked this reading in this context (with the ゛ presses that did nothing as they are now)? */
@@ -699,17 +752,36 @@ class Converter(
     fun zenzSlipOf(reading: String, context: String): Triple<String, Float, Int>? =
         zenzSlipVerdict(reading, context)?.let { v -> v.repair?.let { Triple(it.surface, v.margin, v.gain) } }
 
+    /** For evaluation: every repair zenz scored for [reading], n-gram order. */
+    fun zenzSlipTried(reading: String, context: String): List<TriedRepair> =
+        zenzSlipVerdict(reading, context)?.tried ?: emptyList()
+
     /**
-     * The best slip repair, scored by zenz with the reading as it was meant (an n-gram score of its own reading,
-     * comparable to how the typed reading's sentences are scored), against the best of [ranked]; null if none.
+     * The best [zenzSlipCandidates] slip repairs, each scored by zenz with the reading as it was meant (plus the n-gram
+     * score of its own reading, as the typed reading's sentences are scored); the one zenz finds most natural, against
+     * the best of [ranked]. Null if there is none.
      */
+    /** [zenzSlip]'s answer when zenz stopped scoring (cancelled): not a verdict. */
+    private val slipCancelled = ZenzSlip(emptySet(), null, Float.NaN)
+
     private fun zenzSlip(z: Zenz, reading: String, context: String, ranked: List<Sentence>, missed: Set<Int>): ZenzSlip? {
-        val fix = slipRepair(reading, zenzSlipGate, missed) ?: return null
-        val surface = fix.sentence.surface
-        if (ranked.isEmpty() || ranked.any { it.surface == surface }) return null
-        val nll = z.score(fix.reading, context, listOf(surface))?.firstOrNull() ?: return null
-        val total = fix.sentence.score * zenzWeight / 1000f + nll
-        return ZenzSlip(missed, Sentence(fix.sentence.segments, fix.sentence.score, total), total - ranked.first().zenz, fix.gain)
+        if (ranked.isEmpty()) return null
+        val fixes = slipRepairs(reading, zenzSlipGate, missed, zenzSlipCandidates)
+            .filter { f -> ranked.none { it.surface == f.sentence.surface } }
+        if (fixes.isEmpty()) return null
+        val lead = ranked.first().zenz
+        val totals = HashMap<SlipRepair, Float>(fixes.size * 2)
+        // repairs of the same meant reading share one prompt
+        for ((meant, group) in fixes.groupBy { it.reading }) {
+            val nll = z.score(meant, context, group.map { it.sentence.surface }) ?: return slipCancelled
+            for (i in group.indices) totals[group[i]] = group[i].sentence.score * zenzWeight / 1000f + nll[i]
+        }
+        val pick = fixes.minBy { totals.getValue(it) }
+        val total = totals.getValue(pick)
+        return ZenzSlip(
+            missed, Sentence(pick.sentence.segments, pick.sentence.score, total), total - lead, pick.gain,
+            fixes.map { TriedRepair(it.sentence.surface, totals.getValue(it) - lead, it.gain, it.reading) },
+        )
     }
 
     /**
@@ -719,9 +791,11 @@ class Converter(
     fun zenzRerank(reading: String, context: String): Boolean {
         val z = zenz ?: return false
         val missed = missedMaAt
-        val base = synchronized(this) { checkVersion(); ngramSentences(reading) }
+        val left: Left?
+        val base: List<Sentence>
+        val version: Long
+        synchronized(this) { checkVersion(); left = leftOf(context); base = ngramSentences(reading, left); version = cacheVersion }
         if (base.size < 2) return false
-        val version = cacheVersion
         val all: List<Sentence>
         val nll: FloatArray
         if (zenzGenerate && reading.length >= 2) {
@@ -730,7 +804,7 @@ class Converter(
             // this eliminates the separate autoregressive generate() call completely.
             val baseRoom = minOf(reconvertZenz, ZENZ_MAX_CANDIDATES - base.size)
             val baseExtra = if (baseRoom <= 0) emptyList() else synchronized(this) {
-                reconversions(reading, listOf(base.first())).filter { v -> base.none { it.surface == v.surface } }.take(baseRoom)
+                reconversions(reading, listOf(base.first()), left).filter { v -> base.none { it.surface == v.surface } }.take(baseRoom)
             }
             val initial = base + baseExtra
             val sg = z.scoreAndGenerate(reading, context, initial.map { it.surface }) ?: return false
@@ -747,7 +821,7 @@ class Converter(
                 val scored = base + genSentence
                 val room = minOf(reconvertZenz, ZENZ_MAX_CANDIDATES - scored.size)
                 val extra = if (room <= 0) emptyList() else synchronized(this) {
-                    reconversions(reading, listOf(base.first(), genSentence)).filter { v -> scored.none { it.surface == v.surface } }.take(room)
+                    reconversions(reading, listOf(base.first(), genSentence), left).filter { v -> scored.none { it.surface == v.surface } }.take(room)
                 }
                 all = scored + extra
                 // Reuse already-computed NLLs from `initial` (and greedy genNll when available);
@@ -771,7 +845,7 @@ class Converter(
         } else {
             val room = minOf(reconvertZenz, ZENZ_MAX_CANDIDATES - base.size)
             val extra = if (room <= 0) emptyList() else synchronized(this) {
-                reconversions(reading, listOf(base.first())).filter { v -> base.none { it.surface == v.surface } }.take(room)
+                reconversions(reading, listOf(base.first()), left).filter { v -> base.none { it.surface == v.surface } }.take(room)
             }
             all = base + extra
             nll = z.score(reading, context, all.map { it.surface }) ?: return false
@@ -781,9 +855,10 @@ class Converter(
         val slip = if (slipFixes && zenzSlipFixes) zenzSlip(z, reading, context, ranked, missed) else null
         synchronized(this) {
             if (version != cacheVersion) return false
-            val k = zkey(reading, context)
+            val k = zkey(reading, context, left)
             zenzCache[k] = ranked
-            zenzSlipCache[k] = slip ?: ZenzSlip(missed, null, Float.NaN)
+            // scoring the repairs was cut short (zenz cancelled): no verdict, so the reading is ranked again
+            if (slip === slipCancelled) zenzSlipCache.remove(k) else zenzSlipCache[k] = slip ?: ZenzSlip(missed, null, Float.NaN)
         }
         return ranked.first().surface != base.first().surface
     }
@@ -957,8 +1032,11 @@ class Converter(
         return merged
     }
 
-    private fun ngramSentences(reading: String): List<Sentence> {
-        val key = reading
+    /** The key of [reading]'s n-gram sentences (and their [surplus]) after [left]. */
+    private fun nkey(reading: String, left: Left?) = if (left == null) reading else reading + left.key
+
+    private fun ngramSentences(reading: String, left: Left? = null): List<Sentence> {
+        val key = nkey(reading, left)
         cache[key]?.let { return it }
         val lat = build(reading)
         val result = if (lm == null) {
@@ -966,9 +1044,9 @@ class Converter(
         } else {
             // a wider A* search, narrowed by the trigram LM to what zenz gets to score
             val all = nBest(lat, nbestSearch)
-                .map { (nodes, cost) -> Sentence(toSegments(nodes), cost + lmScore(nodes, reading)) }
+                .map { (nodes, cost) -> Sentence(toSegments(nodes), cost + lmScore(nodes, reading, left)) }
                 .sortedBy { it.score }
-            surplus[reading] = all.drop(nbestKeep)
+            surplus[key] = all.drop(nbestKeep)
             all.take(nbestKeep)
         }.ifEmpty { listOf(Sentence(listOf(reading.length to reading), 0)) }
         val withDigits = if (numbers) withDigitVariants(result, reading) else result
@@ -990,7 +1068,7 @@ class Converter(
     /** How many re-conversions zenz scores along with the N-best (at most [ZENZ_MAX_CANDIDATES] in all). */
     var reconvertZenz = 4
 
-    private fun reconversions(reading: String, sens: List<Sentence>): List<Sentence> {
+    private fun reconversions(reading: String, sens: List<Sentence>, left: Left? = null): List<Sentence> {
         val m = lm ?: return emptyList()
         val res = ArrayList<Sentence>()
         for (sen in sens) {
@@ -999,7 +1077,7 @@ class Converter(
             val offs = IntArray(segs.size + 1)
             for (i in segs.indices) offs[i + 1] = offs[i] + segs[i].first
             if (offs[segs.size] != reading.length) continue
-            val base = lmScoreOf(segs, reading)
+            val base = lmScoreOf(segs, reading, left)
             for (k in segs.indices) for (span in 1..2) {
                 if (k + span > segs.size) break
                 val start = offs[k]; val end = offs[k + span]
@@ -1013,7 +1091,7 @@ class Converter(
                     for (t in 0 until k) v.add(segs[t])
                     v.add(r.length to w)
                     for (t in k + span until segs.size) v.add(segs[t])
-                    res.add(Sentence(v, sen.score + lmScoreOf(v, reading) - base - boost(r, w)))
+                    res.add(Sentence(v, sen.score + lmScoreOf(v, reading, left) - base - boost(r, w)))
                 }
             }
         }
@@ -1102,7 +1180,10 @@ class Converter(
     fun slipReadings(reading: String, missed: Set<Int> = missedMaAt, wide: Boolean = true): List<String> {
         val out = LinkedHashSet<String>()
         val waToo = wide && waSlipFixes
-        for (m in if (waToo) "まわ" else "ま") {
+        val ms = if (waToo) "まわ" else "ま"
+        // where ゛ was pressed and did nothing is the best evidence: first, so the cap below never drops it
+        for (m in ms) for (p in missed) if (p in 0..reading.length) out.add(reading.substring(0, p) + m + reading.substring(p))
+        for (m in ms) {
             for (i in 0 until reading.length - 1) if (reading[i + 1] == m) {
                 for (f in Kana.lastKanaForms(reading.substring(i, i + 1)).drop(1)) out.add(reading.substring(0, i) + f + reading.substring(i + 2))
             }
@@ -1110,7 +1191,6 @@ class Converter(
                 val b = Kana.baseForm(reading[i]) ?: continue
                 out.add(reading.substring(0, i) + b + m + reading.substring(i + 1))
             }
-            for (p in missed) if (p in 0..reading.length) out.add(reading.substring(0, p) + m + reading.substring(p))
         }
         out.remove(reading)
         return out.take(if (waToo) 12 else 8)
@@ -1189,6 +1269,41 @@ class Converter(
         return res
     }
 
+    private val slipListCache = object : LinkedHashMap<String, List<SlipRepair>>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<SlipRepair>>?) = size > 32
+    }
+
+    /**
+     * Up to [k] repairs of one slip in [reading] (all kinds; distinct conversions, best first) that read at least
+     * [gate] more naturally (lattice + LM cost) than what was typed: what zenz chooses from.
+     */
+    fun slipRepairs(reading: String, gate: Int, missed: Set<Int>, k: Int): List<SlipRepair> {
+        if (reading.length < 3 || lm == null || k < 1) return emptyList()
+        val key = reading + "\u0001" + gate + "\u0001" + k + "\u0001" + (if (forgotMarkFixes) forgotPenalty else -1) + "," +
+            (if (keySlipFixes) keySlipPenalty else -1) + "," + diagSlipPenalty + "," + flickSlipPenalty + "," + waSlipFixes +
+            (if (missed.isEmpty()) "" else "\u0000" + missed.joinToString(","))
+        synchronized(this) { checkVersion(); slipListCache[key]?.let { return it } }
+        val alts = slipReadings(reading, missed)
+        val res = synchronized(this) {
+            val orig = ngramSentences(reading).first()
+            val limit = orig.score - gate
+            val maxF = if (!history.hasPairs() && lmWeight >= 0f) limit - 1 else Int.MAX_VALUE
+            val out = ArrayList<SlipRepair>()
+            for (alt in alts) {
+                val cand = bestNgramSentence(alt, maxF) ?: continue
+                if (cand.surface != orig.surface && cand.score < limit) out.add(SlipRepair(cand, alt, orig.score - cand.score))
+            }
+            if (forgotMarkFixes || keySlipFixes || diagSlipPenalty >= 0 || flickSlipPenalty >= 0) {
+                for (c in oneSlipFixes(reading, orig.surface, maxF, true, k)) {
+                    if (c.sentence.score < limit) out.add(SlipRepair(c.sentence, c.reading, orig.score - c.sentence.score))
+                }
+            }
+            out.sortedBy { it.sentence.score }.distinctBy { it.sentence.surface }.take(k)
+        }
+        synchronized(this) { slipListCache[key] = res }
+        return res
+    }
+
     /** Repairs ゛ / ゜ / 小 the user forgot anywhere in the reading (ひきたせたら → 引き出せたら, いかりて → 怒りで). */
     var forgotMarkFixes = true
     /** What each word with a mark put back costs on top of its dictionary cost. */
@@ -1197,9 +1312,17 @@ class Converter(
     var keySlipFixes = (System.getenv("EVAL_KEY_SLIPS") ?: "1") == "1"
     /** What each word with a neighbouring key's kana put back costs on top of its dictionary cost. */
     var keySlipPenalty = System.getenv("EVAL_KEY_SLIP_PENALTY")?.toInt() ?: 1000
-    /** The same for the kana of a diagonal key, and for another flick of the same key (negative: not tried). */
+    /** The same for the kana of a diagonal key (negative: not tried; 8 of the 96 one-kana slips of the 12/07 log). */
     var diagSlipPenalty = System.getenv("EVAL_DIAG_SLIP_PENALTY")?.toInt() ?: -1
-    var flickSlipPenalty = System.getenv("EVAL_FLICK_SLIP_PENALTY")?.toInt() ?: -1
+    /**
+     * The same for another flick of the same key (きょう for きょお; negative: not tried; 23 of the 96 one-kana slips of
+     * the 12/07 log, after 47 on a neighbouring key). Only zenz's verdict offers these ([ngramWideSlips]). At 2000 (4
+     * repairs) instead of off (zenz, dev 12/04 / 12/07): such slips in the top two 0 → 37.1 / 38.3%; forgotten mark
+     * 51.9 / 51.7 → 51.9 / 50.7, neighbouring key 44.6 / 45.2 → 43.6 / 43.1, ま / わ ⇄ ゛ 61.6 / 61.3 → 61.4 / 61.3%;
+     * a wrong repair in the bar for 2.7 / 3.0 → 3.2 / 3.3% of correctly typed readings (first 0.3 / 0.0%, the same).
+     * At 1000 the other kinds lose more to its repairs (forgotten mark 49.3 / 49.9, neighbouring key 42.1 / 41.1%).
+     */
+    var flickSlipPenalty = System.getenv("EVAL_FLICK_SLIP_PENALTY")?.toInt() ?: 2000
 
     /** What [c] may have been meant as (one slip), and what each costs; null if nothing. */
     private fun slipForms(c: Char, wide: Boolean): Pair<String, IntArray>? {
@@ -1491,9 +1614,27 @@ class Converter(
             if (sc < bestScore) { bestScore = sc; bestNodes = nodes }
         }
         val nodes = bestNodes ?: return null
-        val meant = buildString { for (nd in nodes) append(nd.fixedReading ?: reading.substring(nd.start, nd.end)) }
-        return SlipRepair(Sentence(toSegments(nodes), bestScore), meant)
+        return SlipRepair(Sentence(toSegments(nodes), bestScore), meantReading(nodes, reading))
     }
+
+    /** The [k] best of [oneSlipFix]'s repairs (distinct conversions, best first). */
+    private fun oneSlipFixes(reading: String, origSurface: String, maxF: Int, wide: Boolean, k: Int): List<SlipRepair> {
+        val lat = build(reading, slips = true, wide = wide)
+        val scored = nBestOneFix(lat, nbestSearch, origSurface, maxF).map { (nodes, cost) -> nodes to cost + lmScore(nodes, reading) }
+        val out = ArrayList<SlipRepair>(k)
+        val seen = HashSet<String>()
+        for ((nodes, sc) in scored.sortedBy { it.second }) {
+            val s = Sentence(toSegments(nodes), sc)
+            if (!seen.add(s.surface)) continue
+            out.add(SlipRepair(s, meantReading(nodes, reading)))
+            if (out.size >= k) break
+        }
+        return out
+    }
+
+    /** The reading as it was meant: each repaired word's own reading put back. */
+    private fun meantReading(nodes: List<Node>, reading: String) =
+        buildString { for (nd in nodes) append(nd.fixedReading ?: reading.substring(nd.start, nd.end)) }
 
     /** Best segmentation. Returns list of (readingLen, surface). */
     fun bestPath(reading: String): List<Pair<Int, String>> = sentences(reading).firstOrNull()?.segments ?: emptyList()
@@ -1823,7 +1964,7 @@ class Converter(
             // the best sentences with one word converted differently, for when only that word is wrong
             S.RECONVERT to sequence {
                 val from = listOf(lead) + ranked.filter { it !== lead && it.surface != reading && it.surface != kata }.take(reconvertFrom - 1)
-                yieldAll(reconversions(reading, from).take(reconvertTake).map(::sentence))
+                yieldAll(reconversions(reading, from, leftOf(context)).take(reconvertTake).map(::sentence))
             },
             // one-kana words of the lead left in kana, so particles turned kanji stay reachable
             S.PARTICLE_KANA to sequence { if (particleVariant != null && particleVariant.surface != reading) yield(sentence(particleVariant)) },
@@ -1852,7 +1993,7 @@ class Converter(
                 yieldAll(deferredAlts)
                 // N-best paths past the ranking, and more words at the boundaries the best sentences
                 // agree on: kept after reorder at the very end, so no place in the bar can change
-                val extra: List<Sentence> = synchronized(this@Converter) { surplus[reading] } ?: emptyList()
+                val extra: List<Sentence> = synchronized(this@Converter) { surplus[nkey(reading, leftOf(context))] } ?: emptyList()
                 for (s in extra) tail.add(sentence(s))
                 val bounds = LinkedHashSet<Int>()
                 for (s in ranked.take(3)) {
@@ -2333,12 +2474,19 @@ class Converter(
     fun shouldRunLiveZenz(reading: String, context: String = ""): Boolean {
         if (reading.length < 2) return false
         if (zenzRanked(reading, context)) return false
-        if (ngramSentences(reading).size < 2) return false
+        if (synchronized(this) { ngramSentences(reading) }.size < 2) return false
         val top = pickLiveCandidate(candidates(reading, context), reading.length)?.surface ?: return true
         return liveZenzSkipPicks <= 0 || history.count(reading, top) < liveZenzSkipPicks
     }
 
     companion object {
+        /**
+         * Where the ゛ presses that did nothing ([missedMaAt]) are after [delta] kana were typed (or taken away) at
+         * [at]: the ま / わ that hit ゛ goes before whatever is typed right after it, so only the points past [at] move.
+         */
+        fun missedAfterEdit(missed: Set<Int>, at: Int, delta: Int): Set<Int> =
+            missed.mapTo(HashSet()) { if (it > at) (it + delta).coerceAtLeast(0) else it }
+
         const val UNK_ID = 1851 // 名詞,一般
         const val NUMBER_ID = 2044 // 名詞,数,アラビア数字
         const val COUNTER_ID = 2011 // 名詞,接尾,助数詞

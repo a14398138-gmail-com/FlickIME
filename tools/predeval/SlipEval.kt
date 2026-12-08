@@ -23,11 +23,26 @@ import java.io.File
  *   ms     = mean time to the bar (zenz + candidates()) on a slipped reading
  * and one line for correctly typed readings:
  *   clean  = how many; noise = share that get a wrong repair in the bar; noise1 = share where it is first
- * SLIP_DUMP=FILE also writes one line per reading (kind or "clean", zenz's margin for its best repair or NaN, the
- * repair is the answer 0/1, the answer's place with repairs off or -1, the repair's n-gram gain), so zenz's thresholds
- * and the n-gram gate can be swept offline (run with EVAL_ZENZ_SLIP_SHOW=1e9 and a loose EVAL_ZENZ_SLIP_GATE).
+ * SLIP_DUMP=FILE also writes one line per reading (kind or "clean", the answer's place with repairs off or -1, the
+ * narrow n-gram repair (-1 none, 0 wrong, 1 the answer), then every repair zenz scored in n-gram order as margin,is-the-answer 0/1,n-gram gain,
+ * [repairKind],hash of the meant reading, separated by ";"), so zenz's
+ * thresholds, the n-gram gate and how many repairs zenz sees can be swept offline (run with EVAL_ZENZ_SLIP_SHOW=1e9,
+ * a loose EVAL_ZENZ_SLIP_GATE and the largest EVAL_ZENZ_SLIP_K).
  */
 object SlipEval {
+    /** What kind of slip a repair of [typed] into [meant] undid: f = another flick of the key, k = a neighbouring key, d = a diagonal one, m = a mark / small kana, w = ま / わ ⇄ ゛. */
+    fun repairKind(typed: String, meant: String): Char {
+        if (typed.length != meant.length) return 'w'
+        val i = typed.indices.firstOrNull { typed[it] != meant[it] } ?: return 'w'
+        val c = typed[i]; val m = meant[i]
+        return when {
+            KeySlips.sameKey(c).indexOf(m) >= 0 -> 'f'
+            KeySlips.neighbours(c).indexOf(m) >= 0 -> 'k'
+            KeySlips.diagonals(c).indexOf(m) >= 0 -> 'd'
+            else -> 'm'
+        }
+    }
+
     /** A reading with a slip in it, and where ゛ was pressed and did nothing (what the IME tells the converter). */
     class Slip(val reading: String, val missed: Set<Int> = emptySet())
 
@@ -97,11 +112,15 @@ object SlipEval {
         val dump = env("SLIP_DUMP")?.let { File(it).printWriter() }
         fun dumpLine(kind: String, reading: String, ctx: String, answer: String) {
             val w = dump ?: return
-            val v = conv.zenzSlipOf(reading, ctx)
+            val tried = conv.zenzSlipTried(reading, ctx)
             conv.slipFixes = false
             val idxOff = conv.candidates(reading, ctx).indexOfFirst { it.consumed == reading.length && it.surface == answer }
             conv.slipFixes = true
-            w.println("$kind	${v?.second ?: Float.NaN}	${if (v?.first == answer) 1 else 0}	$idxOff	${v?.third ?: 0}")
+            // the narrow n-gram repair the bar falls back to when zenz offers none: -1 none, 0 wrong, 1 the answer
+            val narrow = conv.slipFix(reading, wide = false)?.let { if (it.surface == answer) 1 else 0 } ?: -1
+            w.println("$kind	$idxOff	$narrow	" + tried.joinToString(";") { t ->
+                "${t.margin},${if (t.surface == answer) 1 else 0},${t.gain},${repairKind(reading, t.reading)},${t.reading.hashCode()}"
+            })
         }
         val learner = EvalLog.ReplayLearner(conv)
         EvalLog.forEachEvent(File(args[1], "events.tsv")) { e ->

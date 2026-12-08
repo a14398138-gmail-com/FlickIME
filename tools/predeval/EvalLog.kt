@@ -65,7 +65,7 @@ object EvalLog {
         private var before: CommitLearning.Word? = null
 
         fun learn(e: Event, shown: List<Candidate>? = null) {
-            if (e.reading.isEmpty()) { compWords.clear(); lastWord = null; return }
+            if (e.reading.isEmpty()) { compWords.clear(); lastWord = null; conv.leftWord = null; return }
             if (compWords.isNotEmpty() && !e.ctx.endsWith(compWords.last().surface)) compWords.clear()
             // as on the phone: the composition starts right after the previous one ended (CommitLearner)
             if (compWords.isEmpty()) before = lastWord?.takeIf { e.ctx.isNotEmpty() && e.ctx.endsWith(it.surface) }
@@ -103,6 +103,8 @@ object EvalLog {
                 lastWord = compWords.lastOrNull()
                 compWords.clear()
             }
+            // as on the phone: the converter's n-gram left context for what comes next
+            conv.leftWord = compWords.lastOrNull() ?: lastWord
         }
     }
 }

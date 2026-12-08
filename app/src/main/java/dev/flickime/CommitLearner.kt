@@ -84,7 +84,7 @@ class CommitLearner(private val host: Host) {
     private var before: CommitLearning.Word? = null
 
     /** The composition was dropped (or the field closed): its words are not learned as pairs. */
-    fun clearPairs() { compWords.clear(); lastWord = null; before = null }
+    fun clearPairs() { compWords.clear(); lastWord = null; before = null; Engine.converter?.leftWord = null }
 
     /** (5) Which commits the user deletes or types again: what they taught is taken back. */
     val corrections = CorrectionTracker(object : CorrectionTracker.Sink {
@@ -167,6 +167,8 @@ class CommitLearner(private val host: Host) {
             before = lastWord?.takeIf { ctx.isNotEmpty() && ctx.endsWith(it.surface) }
         }
         compWords.addAll(CommitLearning.learn(conv, c, consumedReading, rank, candidates, undo))
+        // what the rest of this composition, or the next one, follows (the converter's n-gram left context)
+        conv.leftWord = compWords.lastOrNull() ?: lastWord
         historyDirty = true
         return undo
     }
@@ -175,6 +177,7 @@ class CommitLearner(private val host: Host) {
         val conv = Engine.converter ?: return
         CommitLearning.learnPairs(conv, compWords, undo, before)
         lastWord = compWords.lastOrNull()
+        conv.leftWord = lastWord
         before = null
         compWords.clear()
     }

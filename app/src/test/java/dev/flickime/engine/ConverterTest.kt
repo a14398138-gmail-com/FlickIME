@@ -258,13 +258,27 @@ class ConverterTest {
         assertTrue("ありがとう" in conv.slipReadings("ありかわとう", emptySet()))
         assertTrue("かわいい" in conv.slipReadings("がいい", emptySet()))
         assertTrue("かんわいい" in conv.slipReadings("かんいい", setOf(2)))
+        // where ゛ did nothing comes first, so many voiced kana never push it out of the list
+        val long = "がぎぐげござじずぜぞだぢづでど"
+        assertEquals(long.substring(0, 3) + "ま" + long.substring(3), conv.slipReadings(long, setOf(3)).first())
+        assertTrue(long.substring(0, 3) + "わ" + long.substring(3) in conv.slipReadings(long, setOf(3)))
+        val wa = conv.waSlipFixes
         conv.waSlipFixes = false
         try {
             assertTrue("かわいい" !in conv.slipReadings("がいい", emptySet()))
             assertTrue("いきます" in conv.slipReadings("いぎす", emptySet()))
         } finally {
-            conv.waSlipFixes = true
+            conv.waSlipFixes = wa
         }
+    }
+
+    @Test fun missedDakutenStaysBeforeWhatIsTypedAfterIt() {
+        // すみ + ゛ (did nothing: ま meant after み) + せん → the ま goes between み and せ (すみません)
+        assertEquals(setOf(2), Converter.missedAfterEdit(setOf(2), 2, 1))
+        assertEquals(setOf(2), Converter.missedAfterEdit(setOf(2), 3, 1))
+        // typed before it (the caret moved back): it moves with the text
+        assertEquals(setOf(3), Converter.missedAfterEdit(setOf(2), 1, 1))
+        assertEquals(setOf(1), Converter.missedAfterEdit(setOf(3), 0, -2))
     }
 
     @Test fun keySlipNeighbours() {
@@ -274,6 +288,9 @@ class ConverterTest {
         assertEquals("あさまら", KeySlips.diagonals('な'))
         assertEquals("かくけこ", KeySlips.sameKey('き'))
         assertEquals("", KeySlips.neighbours('が'))
+        // ー is the right flick of わ: ん ⇄ ー is another flick of the same key (らんめん → らーめん)
+        assertTrue('ー' in KeySlips.sameKey('ん'))
+        assertEquals("わをん", KeySlips.sameKey('ー'))
     }
 
     @Test fun repairsAKanaOnANeighbouringKey() {
@@ -283,22 +300,74 @@ class ConverterTest {
         assertEquals("かいしゃにいく", conv.slipRepair("かいきゃにいく")?.reading)
         // without zenz's verdict the bar only offers the narrow repairs, unless asked to (then second)
         assertTrue(conv.candidates("かいきゃにいく").none { it.source == Candidate.Source.REPAIR })
+        val ngramWide = conv.ngramWideSlips
         conv.ngramWideSlips = true
         try {
             val cands = conv.candidates("かいきゃにいく")
             assertEquals("会社に行く", cands[1].surface)
             assertEquals(Candidate.Source.REPAIR, cands[1].source)
         } finally {
-            conv.ngramWideSlips = false
+            conv.ngramWideSlips = ngramWide
         }
         // correctly typed text gets no repair
         assertTrue(conv.slipFix("でんしゃにのる") == null)
+        val keySlips = conv.keySlipFixes
         conv.keySlipFixes = false
         try {
             assertTrue(conv.slipFix("かいきゃにいく") == null)
         } finally {
-            conv.keySlipFixes = true
+            conv.keySlipFixes = keySlips
         }
+    }
+
+    @Test fun repairsAnotherFlickOfTheSameKey() {
+        conv.history.clear()
+        // う → お (the same key, flicked down instead of up): きょおはいいてんき → 今日はいい天気
+        assertEquals("今日はいい天気", conv.slipFix("きょおはいいてんき")?.surface)
+        assertEquals("きょうはいいてんき", conv.slipRepair("きょおはいいてんき")?.reading)
+        // only zenz's verdict offers it (a wide repair), and not when switched off
+        assertTrue(conv.slipFix("きょおはいいてんき", wide = false) == null)
+        val pen = conv.flickSlipPenalty
+        conv.flickSlipPenalty = -1
+        try {
+            assertTrue(conv.slipFix("きょおはいいてんき")?.surface != "今日はいい天気")
+        } finally {
+            conv.flickSlipPenalty = pen
+        }
+    }
+
+    @Test fun leftWordIsTheFirstWordsContext() {
+        conv.history.clear()
+        val r = "はいいてんきです"
+        fun scored(ctx: String) = conv.sentences(r, ctx).map { it.surface to it.score }
+        val fresh = scored("")
+        val mode = conv.leftContext
+        conv.leftWord = CommitLearning.Word("きょう", "今日")
+        conv.leftContext = 1
+        try {
+            // only while the text before the composition ends with the word
+            assertEquals(fresh, scored("明日"))
+            assertTrue(scored("今日") != fresh)
+            conv.leftContext = 0
+            assertEquals(fresh, scored("今日"))
+        } finally {
+            conv.leftWord = null
+            conv.leftContext = mode
+        }
+    }
+
+    @Test fun slipRepairsListsSeveralDistinctConversions() {
+        conv.history.clear()
+        // what zenz chooses from: the best repairs, distinct conversions, best n-gram first
+        val one = conv.slipRepairs("かいきゃにいく", 0, emptySet(), 1)
+        val three = conv.slipRepairs("かいきゃにいく", 0, emptySet(), 3)
+        assertEquals(1, one.size)
+        assertTrue(three.size in 1..3)
+        assertEquals(one[0].sentence.surface, three[0].sentence.surface)
+        assertTrue(three.any { it.sentence.surface == "会社に行く" })
+        assertEquals(three.size, three.map { it.sentence.surface }.distinct().size)
+        assertTrue(three.zipWithNext().all { (a, b) -> a.sentence.score <= b.sentence.score })
+        assertTrue(conv.slipRepairs("でんしゃにのる", conv.slipPenalty, emptySet(), 3).isEmpty())
     }
 
     @Test fun kanaPiecesThatAreNoWordAreNotLearned() {

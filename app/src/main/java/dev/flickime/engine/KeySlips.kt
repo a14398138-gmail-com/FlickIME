@@ -19,14 +19,16 @@ object KeySlips {
         "あいうえお", "かきくけこ", "さしすせそ",
         "たちつてと", "なにぬねの", "はひふへほ",
         "まみむめも", "や\u0000ゆ\u0000よ", "らりるれろ",
-        "わをん\u0000\u0000",
+        "わをんー\u0000",
     )
     private val ROW = intArrayOf(0, 0, 0, 1, 1, 1, 2, 2, 2, 3)
     private val COL = intArrayOf(0, 1, 2, 0, 1, 2, 0, 1, 2, 1)
     private const val HIRA_BASE = 0x3040
-    private val orthTable = arrayOfNulls<String>(96)
-    private val diagTable = arrayOfNulls<String>(96)
-    private val sameTable = arrayOfNulls<String>(96)
+    // hiragana, and ー (on the わ key: らんめん for らーめん is another flick of the same key)
+    private const val SIZE = 0x30FC - HIRA_BASE + 1
+    private val orthTable = arrayOfNulls<String>(SIZE)
+    private val diagTable = arrayOfNulls<String>(SIZE)
+    private val sameTable = arrayOfNulls<String>(SIZE)
 
     init {
         for (k in KEYS.indices) for (d in 0 until 5) {
@@ -50,7 +52,7 @@ object KeySlips {
 
     private fun at(table: Array<String?>, ch: Char): String {
         val idx = ch.code - HIRA_BASE
-        return if (idx in 0 until 96) table[idx] ?: "" else ""
+        return if (idx in 0 until SIZE) table[idx] ?: "" else ""
     }
 
     /** The same flick on the keys above, below, left and right of plain kana [ch]'s key (な → た, は, か, や). */

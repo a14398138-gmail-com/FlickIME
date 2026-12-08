@@ -1190,11 +1190,11 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
             val beforeLen = reading.length
             val newAt = Romaji.feed(reading, at, text)
             val delta = reading.length - beforeLen
-            if (missedMa.isNotEmpty()) setMissedMa(missedMa.map { if (it >= at) (it + delta).coerceAtLeast(0) else it }.toSet())
+            if (missedMa.isNotEmpty()) setMissedMa(Converter.missedAfterEdit(missedMa, at, delta))
             cur = if (cur >= 0 && newAt < reading.length) newAt else -1
         } else {
             reading.insert(at, text)
-            if (missedMa.isNotEmpty()) setMissedMa(missedMa.map { if (it >= at) it + text.length else it }.toSet())
+            if (missedMa.isNotEmpty()) setMissedMa(Converter.missedAfterEdit(missedMa, at, text.length))
             cur = if (cur >= 0 && at + text.length < reading.length) at + text.length else -1
         }
         liveHoldKana = false
