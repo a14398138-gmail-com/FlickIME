@@ -6,13 +6,28 @@
 - FlickIME は作者 1 人（POCO F7）だけが使う、Android 用の日本語フリック IME。
 - 依頼ごとに次の流れで進めている:
   1. 変更する
-  2. `app/build.gradle.kts` の versionCode / versionName を 1 つ上げる（いまは 1.48）
+  2. `app/build.gradle.kts` の versionCode / versionName を 1 つ上げる（いまは 1.49）
   3. `./gradlew -q testDebugUnitTest assembleDebug` でテストとビルドを通す
   4. コミットして main に push する
   5. APK を作者に渡す
 - 会話は日本語でする。結論から書き、平易な言葉で説明する。
 - コミットメッセージは英語で書き、末尾に作業したモデルの Co-Authored-By 行を付ける。
 - `eval/`、`out/`、作者のログ（*.jsonl / *.txt）、ツイートで学習したモデルは、作者の私的なデータ。コミットにも返答にも書き写さない。
+
+## 1.49 = 5 回戦のレビューで見つかったログの穴を埋める（12/09）
+- 5 回戦（Savant / DeepSeek、`out/review5_*_1209.md`、コミットしない）が一致した「次はログ」を入れた。変換の動きは変えていない。
+- 確定の行に足したもの:
+  - `via`: `tap`（バーかパネルの候補をタップ）、`select`（カーソルで選んでキーで確定）、`live`（ライブ変換の表示を ⏎ などで確定）、`kana`（読みのまま、rank -1）。**1.47 から、◀ のまま ⏎ で確定すると `rank` がつないだ文の位置（左の候補の数）になる**（1.46 までは 0）。`via=live` で見分ける。学習は変わらない（そのつないだ文が全部の読みを覆う最初の候補なので、1 番目を下げる罰はかからない）。
+  - `joined_rank`: ◀ のバー（`bar=split`）で、つないだ文（⏎ が確定するもの）が立っていた位置。何を確定したかによらず出す。`splitJoinedAt = 99` を戻すかを数えるため。
+  - `live`: ライブ変換がオンか。オフのとき ◀ のバーは `liveSplit` ではなく `segmentCandidates`（ConvEval の `shownSplit` はオンの前提）。
+  - タップしたとき（`press` がある確定）: `press_engine`（押した瞬間のバーの並べ方。確定の `engine` は確定時のもの）、`press_age_ms`（そのバーが描かれてから押すまで。zenz の後追いは約 200 ms）、`press_moved`（指を置いてから離すまでにバーが描き直され、押した候補と確定した候補が違う）、`bar_scroll_dp` は 0 でも出す。
+- 消した確定（`correction`）と打ち直し（`retype`）の行: `version` が付いていなかったので付けた。`ref_comp`（と `retype` の `by_comp`）も。
+- まだ ConvEval は使っていない。1.49 のログが溜まったら:
+  - 部分確定を ◀ のバーで採点するのは `bar=split` の行だけにする（全文のバーから押した部分確定もある）。
+  - `splitJoinedAt` を戻すかの判断（両レビューが式を出した。◀ のバーの確定が版ごとに 50〜60 件溜まってから）: `via=tap` でつないだ文を押した割合、そのときの `bar_scroll_dp`、`ref_id` が `bar=split` の確定を指す `correction` の割合を、`joined_rank` と合わせて見る。
+  - `press_moved` の割合（zenz の後追いと指の競争）。
+- 5 回戦の次の実験の候補（未着手）: カタカナを (DeepSeek) 1 番目の文の漢字の文節だけカタカナにする／(Savant) 1 番目に漢字があるとき読み全体をカタカナにする（`EVAL_ZENZ_KATA_SHAPE`）。どちらも「はつまぴー」は直らない。
+- テスト 142 件（132 通過、10 件は zenz のホスト用で飛ばす）。
 
 ## 1.48 = ログの行を確定 ID・変換 ID で結び付ける（12/09）
 - 1.45 で残した「確定の ID」「`consumed`」を足した（4 回戦で 3 つが一致した「先にやること」）。

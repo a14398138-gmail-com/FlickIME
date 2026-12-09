@@ -75,7 +75,11 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         override val inputConnection get() = currentInputConnection
         override val isPrivate get() = privateField
         override val appPackage get() = currentInputEditorInfo?.packageName ?: ""
-        override fun log(ev: JSONObject) { io.execute { this@FlickIMEService.log.append(ev) } }
+        // correction / retype lines: which version wrote them, like every other line
+        override fun log(ev: JSONObject) {
+            if (!ev.has("version")) ev.put("version", BuildConfig.VERSION_NAME)
+            io.execute { this@FlickIMEService.log.append(ev) }
+        }
         override val compositionContext get() = this@FlickIMEService.compositionContext
     })
 
@@ -894,7 +898,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
             if (theme.glass) background = theme.pillDrawable(12f, insetVDp = 4f) else setBackgroundColor(theme.selectedBg)
         }
         setPadding((12 * dp).toInt(), 0, (12 * dp).toInt(), 0)
-        setOnClickListener { expand(false); commitCandidate(i) }
+        setOnClickListener { expand(false); commitCandidate(i, via = "tap") }
         // bar views are reused between keystrokes: look the candidate up by position at press time
         setOnLongClickListener { v -> candidates.getOrNull(i)?.let { startCandidateDrag(it, v) }; true }
         setOnTouchListener { v, e ->
@@ -907,12 +911,22 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
      * The bar as it was when a candidate was pressed (ACTION_DOWN, before the click closes the panel): logged with the
      * commit it leads to, so the log tells how many candidates were really on screen and where the finger landed.
      */
-    private class BarPress(val index: Int, val at: Long, val x: Float, val slots: Int, val scroll: Int, val panel: Boolean)
+    private class BarPress(
+        val index: Int, val at: Long, val x: Float, val slots: Int, val scroll: Int, val panel: Boolean,
+        /** the ranking of the bar under the finger (zenz / ngram / next), and how long that bar had been on screen */
+        val engine: String, val age: Long,
+        /** what was under the finger: the commit may be another candidate if the bar was redrawn before the finger lifted */
+        val surface: String?,
+    )
     private var barPress: BarPress? = null
+    /** When the bar was last drawn ([renderCandidates]; uptime ms). */
+    private var barDrawnAt = 0L
 
     private fun noteBarPress(i: Int, v: View, e: MotionEvent) {
-        barPress = BarPress(i, android.os.SystemClock.uptimeMillis(), if (v.width > 0) e.x / v.width else -1f,
-            visibleBarSlots(), if (::candScroll.isInitialized) candScroll.scrollX else 0, expanded)
+        val now = android.os.SystemClock.uptimeMillis()
+        barPress = BarPress(i, now, if (v.width > 0) e.x / v.width else -1f,
+            visibleBarSlots(), if (::candScroll.isInitialized) candScroll.scrollX else 0, expanded,
+            candidatesEngine, if (barDrawnAt > 0) now - barDrawnAt else -1, candidates.getOrNull(i)?.surface)
     }
 
     /** Bar candidates on screen now: wholly, or at least 48 dp of them (the rule ConvEval's bar model uses). */
@@ -2167,13 +2181,13 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
             else if (conv == null) null
             else runCatching { Converter.pickLiveCandidate(conv.candidates(head, ctx), head.length) }.getOrNull()
             val headSurf = headCand?.surface ?: head
-            commit(Candidate(headSurf + pend, r.length, headCand?.kind ?: Candidate.Kind.WORD), rank = 0)
+            commit(Candidate(headSurf + pend, r.length, headCand?.kind ?: Candidate.Kind.WORD), rank = 0, via = "live")
             return
         }
         val live = liveCandidate
         if (live != null && liveReading == r && liveSegLen == sl) {
             val rank = candidates.indexOf(live).let { if (it >= 0) it else 0 }
-            commit(live, rank = rank)
+            commit(live, rank = rank, via = "live")
             return
         }
         val conv = Engine.converter
@@ -2182,23 +2196,28 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
             if (sl in 1 until r.length) conv.liveSplit(r, sl, context = ctx).let { it.joined ?: it.candidates.firstOrNull() }
             else Converter.pickLiveCandidate(conv.candidates(r, ctx), r.length)
         }.getOrNull()
-        if (c != null) commit(c, rank = 0) else commitKana()
+        if (c != null) commit(c, rank = 0, via = "live") else commitKana()
     }
 
     private fun commitKana() {
         val r = reading.toString()
-        commit(Candidate(r, r.length, Candidate.Kind.KANA), rank = -1)
+        commit(Candidate(r, r.length, Candidate.Kind.KANA), rank = -1, via = "kana")
     }
 
-    private fun commitCandidate(i: Int) {
+    /** [via]: "tap" (tapped in the bar or the panel) or "select" (picked with the cursor, committed by a key). */
+    private fun commitCandidate(i: Int, via: String = "select") {
         if (english.glideMode) { english.replaceGlide(i); return }
         if (english.typeSuggest) { english.acceptSuggestion(i); return }
         val c = candidates.getOrNull(i) ?: return
         if (romajiMode && c.consumed == reading.length) Romaji.finalizeTrailingN(reading)
-        commit(c, rank = i)
+        commit(c, rank = i, via = via)
     }
 
-    private fun commit(c: Candidate, rank: Int) {
+    /**
+     * [via] is logged: "tap" / "select" ([commitCandidate]), "live" (what the live conversion showed, by ⏎ or another
+     * key: in the ◀ bar its [rank] is where the joined sentence stands there) or "kana" (the reading as typed, rank -1).
+     */
+    private fun commit(c: Candidate, rank: Int, via: String) {
         flushComposeDelete()
         val ic = currentInputConnection ?: return
         val full = reading.toString()
@@ -2212,7 +2231,10 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
             liveCandidate!!.surface + "@" + liveUnsure.joinToString(",") { "${it.first}-${it.last}" } else null
         // a next word picked before anything was typed: what it follows is the text right before it
         val nextWord = full.isEmpty()
-        val press = barPress?.takeIf { it.index == rank && android.os.SystemClock.uptimeMillis() - it.at < BAR_PRESS_MS }
+        val press = barPress?.takeIf { via == "tap" && it.index == rank && android.os.SystemClock.uptimeMillis() - it.at < BAR_PRESS_MS }
+        // in the ◀ bar: where the joined sentence (what ⏎ commits) stood, whatever was committed
+        val split = segLen in 1 until full.length
+        val joinedRank = if (split && liveCandidate != null && liveReading == full && liveSegLen == segLen) liveCandidate?.let { candidates.indexOf(it) } ?: -1 else -1
         barPress = null
         if (nextWord) compositionContext = before
         ic.commitText(c.surface, 1)
@@ -2227,6 +2249,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
                 val top = candidates.firstOrNull { it.consumed == c.consumed }?.surface
                 val id = logIds.next()
                 entry.logId = id
+                entry.logComp = logIds.composition
                 val ev = JSONObject()
                     .put("type", "commit")
                     .put("ts", ts)
@@ -2241,6 +2264,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
                     .put("surface", c.surface)
                     .put("kind", c.kind.name)
                     .put("rank", rank)
+                    .put("via", via)
                     .put("top", top ?: JSONObject.NULL)
                     .put("full_reading", full)
                     // how much of full_reading the candidate covered (a prediction covers the typed part)
@@ -2252,16 +2276,23 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
                 ev.put("bar", when {
                     press?.panel == true -> "panel"
                     nextWord -> "next"
-                    segLen in 1 until full.length -> "split"
+                    split -> "split"
                     liveMode -> "live"
                     else -> "plain"
                 })
-                if (segLen in 1 until full.length) ev.put("seg_len", segLen)
+                if (split) ev.put("seg_len", segLen)
+                if (split && joinedRank >= 0) ev.put("joined_rank", joinedRank)
+                // live conversion on: the ◀ bar is LiveSplit's (off: Converter.segmentCandidates')
+                ev.put("live", liveMode)
                 ev.put("bar_slots", press?.slots ?: visibleBarSlots())
                 if (::candScroll.isInitialized) ev.put("bar_dp", Math.round(candScroll.width / dp))
                 if (press != null) {
                     ev.put("tap_x", Math.round(press.x * 100) / 100.0)
-                    if (press.scroll > 0) ev.put("bar_scroll_dp", Math.round(press.scroll / dp))
+                    ev.put("bar_scroll_dp", Math.round(press.scroll / dp))
+                    ev.put("press_engine", press.engine)
+                    if (press.age >= 0) ev.put("press_age_ms", press.age)
+                    // the bar was redrawn under the finger (a zenz pass came in): the commit is not what was pressed
+                    if (press.surface != null && press.surface != c.surface) ev.put("press_moved", true)
                 }
                 unsureShown?.let { ev.put("unsure", it) }
                 c.segments?.let { segs -> ev.put("segments", org.json.JSONArray(segs.map { it.second })) }
@@ -2293,6 +2324,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
     // ---- candidate bar ----
 
     private fun renderCandidates() {
+        barDrawnAt = android.os.SystemClock.uptimeMillis()
         // the bar only needs the first few; the pulled-up panel shows all of them.
         // TextViews are reused between keystrokes instead of being recreated.
         val shownCount = minOf(candidates.size, 40)

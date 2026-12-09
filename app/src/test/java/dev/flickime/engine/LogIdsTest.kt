@@ -30,7 +30,12 @@ class LogIdsTest {
     fun aTrackedCommitHasNoLogIdUntilItsLineIsWritten() {
         val c = CorrectionTracker.Commit("よみ", "読み", UserHistory.Undo(), 0)
         assertEquals(0L, c.logId)
-        c.logId = 7
-        assertEquals(7L, c.logId)
+        assertEquals(0L, c.logComp)
+        // the commit line sets both, so a correction can point at the commit and at its composition
+        val ids = LogIds(0) {}
+        c.logComp = ids.composition
+        c.logId = ids.next()
+        assertEquals(1L, c.logComp)
+        assertEquals(2L, c.logId)
     }
 }

@@ -583,6 +583,15 @@ class ConverterTest {
     }
 
     @Test
+    fun theJoinedSentenceStandsAfterTheLeftCandidatesInTheSplitBar() {
+        // what the log's joined_rank is: where the sentence ⏎ commits stands in the ◀ bar (1.47: after the left half's words)
+        val sp = conv.liveSplit("きょうはくるまでいく", 6)
+        val at = sp.candidates.indexOf(sp.joined!!)
+        assertTrue(at > 0)
+        assertTrue(sp.candidates.subList(0, at).all { it.consumed == 6 })
+    }
+
+    @Test
     fun liveSplitChangesBoundaryAndMaintainsInvariants() {
         val r = "きょうはくるまでいく"
         val s6 = conv.liveSplit(r, 6) // きょうはくる | までいく
