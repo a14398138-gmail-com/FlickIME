@@ -43,7 +43,7 @@ object Engine {
                 val custom = customZenz(c)
                 if (custom.length() > 0) {
                     dev.flickime.engine.Zenz.v2Prompt = false // imported models are v3 fine-tunes
-                    get(c).zenzGenerate = true
+                    get(c).let { it.config = it.config.copy(zenzGenerate = true) }
                     val threads = Runtime.getRuntime().availableProcessors().coerceIn(1, 4)
                     dev.flickime.engine.Zenz.load(custom.path, threads)?.let { z -> get(c).zenz = z; return }
                     android.util.Log.e("FlickIME", "imported zenz did not load; using the bundled one")
@@ -63,7 +63,7 @@ object Engine {
                 }
                 dev.flickime.engine.Zenz.v2Prompt = medium
                 // zenz's own greedy conversion joins the candidates (AJIMEE-Bench: 80.5% -> 87.5% with small v3.2)
-                get(c).zenzGenerate = true
+                get(c).let { it.config = it.config.copy(zenzGenerate = true) }
                 val threads = Runtime.getRuntime().availableProcessors().coerceIn(1, 4)
                 dev.flickime.engine.Zenz.load(f.path, threads)?.let { z -> get(c).zenz = z }
             }.onFailure { android.util.Log.e("FlickIME", "zenz unavailable", it) }

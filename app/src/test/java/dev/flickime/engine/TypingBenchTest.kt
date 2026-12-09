@@ -10,7 +10,7 @@ class TypingBenchTest {
         System.load(lib)
         val f = ConverterTest::class.java.getDeclaredMethod("getConv").apply { isAccessible = true }
         val conv = f.invoke(ConverterTest()) as Converter
-        conv.zenz = Zenz.load(model!!, 2); conv.zenzGenerate = true
+        conv.zenz = Zenz.load(model!!, 2); conv.config = conv.config.copy(zenzGenerate = true)
         val items = File(path!!).readLines().take(20).map { it.split('\t') }
         var keys = 0; val t0 = System.nanoTime()
         for (p in items) { val r = p[1]; val ctx = p[2].replace("\\n", "\n"); for (k in 1..r.length) { conv.zenzRerank(r.substring(0, k), ctx); keys++ } }

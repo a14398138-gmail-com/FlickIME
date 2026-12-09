@@ -16,7 +16,7 @@ class EvalTest {
     private fun converter(withLm: Boolean) = Converter(
         Dictionary(map(File(assets, "dict.bin")), map(File(assets, "conn.bin"))), emptyMap(), emptyMap(),
         lm = if (withLm) LanguageModel(map(File(assets, "lm.bin"))).also { lm -> System.getenv("UNK_SCALE")?.let { lm.unkScale = it.toFloat() } } else null,
-    ).also { c -> System.getenv("UNK_NODE")?.let { c.unkNodeCost = it.toInt() } }
+    ).also { c -> System.getenv("UNK_NODE")?.let { c.config = c.config.copy(unkNodeCost = it.toInt()) } }
 
     private fun editDistance(a: String, b: String): Int {
         val dp = IntArray(b.length + 1) { it }
@@ -59,7 +59,7 @@ class EvalTest {
         for (set in listOf("tatoeba", "wiki")) {
             val rows = File(evalDir, "eval_$set.tsv").readLines().map { it.split('\t') }.filter { it.size == 2 }.take(1500)
             for (w in weights) {
-                val conv = if (w == 0f) base else lmConv.also { it.lmWeight = w }
+                val conv = if (w == 0f) base else lmConv.also { it.config = it.config.copy(lmWeight = w) }
                 var exact = 0; var errs = 0; var chars = 0; var oracle = 0
                 val t0 = System.nanoTime()
                 for ((reading, target) in rows) {

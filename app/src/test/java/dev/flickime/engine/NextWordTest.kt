@@ -20,7 +20,7 @@ class NextWordTest {
         Kana.parseTable(File(assets, "symbols.tsv").readText()),
         lm = LanguageModel(map("lm.bin")),
         predictIds = File(assets, "predict_ids.txt").readText().trim().split(' ').map { it.toInt() }.toSet(),
-    ).also { it.nextWordPredictions = true; it.nextWordMinCount = 1; it.nextWordFilter = 1 }
+    ).also { it.config = it.config.copy(nextWordPredictions = true); it.config = it.config.copy(nextWordMinCount = 1); it.config = it.config.copy(nextWordFilter = 1) }
 
     @Test fun nextsAreOrderedByCountThenRecency() {
         val h = UserHistory()
@@ -70,7 +70,7 @@ class NextWordTest {
 
         assertTrue(conv.nextWords("").isEmpty())
         assertTrue(conv.nextWords("関係ない文").isEmpty())
-        conv.nextWordPredictions = false
+        conv.config = conv.config.copy(nextWordPredictions = false)
         assertTrue(conv.nextWords("こちらこそよろしく").isEmpty())
     }
 
@@ -86,7 +86,7 @@ class NextWordTest {
         h.block("ばしょ", "場所")
         assertEquals(listOf("天気"), conv.nextWords("駅へ行き").map { it.surface })
 
-        conv.nextWordFilter = 0
+        conv.config = conv.config.copy(nextWordFilter = 0)
         assertTrue(conv.nextWords("駅へ行き").map { it.surface }.containsAll(listOf("ます", "から", "たい", "天気")))
     }
 
@@ -95,10 +95,10 @@ class NextWordTest {
         val h = conv.history
         for (w in listOf("天気" to "てんき", "予定" to "よてい", "仕事" to "しごと", "学校" to "がっこう")) h.learnNext("明日", w.second, w.first)
         h.learnNext("明日", "よてい", "予定")
-        conv.nextWordLimit = 2
+        conv.config = conv.config.copy(nextWordLimit = 2)
         assertEquals(listOf("予定", "学校"), conv.nextWords("明日").map { it.surface })
-        conv.nextWordLimit = 6
-        conv.nextWordMinCount = 2
+        conv.config = conv.config.copy(nextWordLimit = 6)
+        conv.config = conv.config.copy(nextWordMinCount = 2)
         assertEquals(listOf("予定"), conv.nextWords("明日").map { it.surface })
     }
 }

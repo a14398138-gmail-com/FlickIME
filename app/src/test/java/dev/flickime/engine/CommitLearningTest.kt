@@ -156,7 +156,7 @@ class CommitLearningTest {
         assertEquals(0, conv.history.next("明日", "きょう", "今日"))
         assertTrue(!conv.history.hasNexts("今日") && !conv.history.hasNexts("明日"))
 
-        conv.nextWordLearning = false
+        conv.config = conv.config.copy(nextWordLearning = false)
         CommitLearning.learnPairs(conv, words, before = CommitLearning.Word("あした", "明日"))
         assertEquals(1, conv.history.pair("今日", "行く"))
         assertEquals(0, conv.history.next("今日", "いく", "行く"))

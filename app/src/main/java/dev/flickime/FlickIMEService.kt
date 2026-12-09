@@ -228,7 +228,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         worker.execute {
             if (my != seq) return@execute
             val list = runCatching {
-                Engine.get(applicationContext).also { it.nextWordFilter = filter }.nextWords(ctx)
+                Engine.get(applicationContext).also { if (it.config.nextWordFilter != filter) it.config = it.config.copy(nextWordFilter = filter) }.nextWords(ctx)
             }.getOrDefault(emptyList())
             if (list.isEmpty()) return@execute
             main.post {
@@ -1930,7 +1930,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         val sl = segLen
         val ctx = if (privateField) "" else compositionContext
         val useZenz = Prefs.zenzEnabled(this)
-        Engine.converter?.zenzSlipFixes = Prefs.wideSlips(this)
+        Engine.converter?.let { it.config = it.config.copy(zenzSlipFixes = Prefs.wideSlips(this)) }
         val pendLen = if (romajiMode && sl == 0) Romaji.trailingAsciiLen(r) else 0
         if (pendLen > 0) {
             val head = r.substring(0, r.length - pendLen)

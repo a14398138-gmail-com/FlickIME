@@ -26,15 +26,15 @@ class AjimeeTest {
         val f = ConverterTest::class.java.getDeclaredMethod("getConv").apply { isAccessible = true }
         val conv = f.invoke(ConverterTest()) as Converter
         conv.history.clear()
-        System.getenv("NBEST_A")?.let { conv.nbestSearch = it.toInt() }
-        System.getenv("NBEST_K")?.let { conv.nbestKeep = it.toInt() }
+        System.getenv("NBEST_A")?.let { conv.config = conv.config.copy(nbestSearch = it.toInt()) }
+        System.getenv("NBEST_K")?.let { conv.config = conv.config.copy(nbestKeep = it.toInt()) }
         val lib = System.getenv("ZENZ_LIB"); val model = System.getenv("ZENZ_MODEL")
         if (lib != null && model != null) {
             System.load(lib)
             if (System.getenv("ZENZ_V2") == "1") Zenz.v2Prompt = true
             conv.zenz = Zenz.load(model, 2)
-            conv.zenzGenerate = System.getenv("ZENZ_GEN") == "1"
-            System.getenv("ZENZ_GENPEN")?.let { conv.zenzGenPenalty = it.toInt() }
+            conv.config = conv.config.copy(zenzGenerate = System.getenv("ZENZ_GEN") == "1")
+            System.getenv("ZENZ_GENPEN")?.let { conv.config = conv.config.copy(zenzGenPenalty = it.toInt()) }
         }
         var genOk = 0
         fun unesc(s: String) = s.replace("\\n", "\n").replace("\\t", "\t")
@@ -55,7 +55,7 @@ class AjimeeTest {
             ms += (System.nanoTime() - t0) / 1_000_000
             n[k]++
             if (conv.sentences(reading, ctx).any { it.surface in answers }) oracle++
-            if (conv.zenzGenerate && conv.zenz!!.generate(reading, ctx) in answers) genOk++
+            if (conv.config.zenzGenerate && conv.zenz!!.generate(reading, ctx) in answers) genOk++
             if (conv.zenz == null && conv.sentences(reading, ctx).take(4).any { it.surface in answers }) oracle4++
             if (got in answers) acc[k]++ else misses.append("${p[0]}\t$got\t${answers.first()}\n")
             cer[k] += answers.minOf { lev(it, got).toDouble() / it.length }
@@ -66,6 +66,6 @@ class AjimeeTest {
         println("AJIMEE acc@1=${pct(acc.sum(), tot)} (ctx ${pct(acc[0], n[0])}, no-ctx ${pct(acc[1], n[1])}) " +
             "bar-top4=${pct(top4.sum(), tot)} (ctx ${pct(top4[0], n[0])}, no-ctx ${pct(top4[1], n[1])}) " +
             "MinCER=${"%.3f".format(cer.sum() / tot)} (ctx ${"%.3f".format(cer[0] / n[0])}, no-ctx ${"%.3f".format(cer[1] / n[1])}) " +
-            "N-best oracle=${pct(oracle, tot)} ${if (conv.zenzGenerate) "gen-only=${pct(genOk, tot)} genpen=${conv.zenzGenPenalty} " else ""}oracle@4=${pct(oracle4, tot)} ${ms / tot} ms/item n=$tot zenz=${conv.zenz != null}${if (useCtx) "" else " (context withheld)"}")
+            "N-best oracle=${pct(oracle, tot)} ${if (conv.config.zenzGenerate) "gen-only=${pct(genOk, tot)} genpen=${conv.config.zenzGenPenalty} " else ""}oracle@4=${pct(oracle4, tot)} ${ms / tot} ms/item n=$tot zenz=${conv.zenz != null}${if (useCtx) "" else " (context withheld)"}")
     }
 }

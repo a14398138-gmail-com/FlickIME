@@ -63,6 +63,8 @@ object ConvEval {
         Kana.parseTable(File(assets, "en.tsv").readText()), Kana.parseTable(File(assets, "symbols.tsv").readText()),
         lm = LanguageModel(map(File(assets, "lm.bin"))),
         predictIds = File(assets, "predict_ids.txt").readText().trim().split(' ').map { it.toInt() }.toSet(),
+        // the app's tuning with the experiment's EVAL_* overrides
+        config = ConverterConfig.fromEnv(),
     ).also { c ->
         c.singleKanji = singleKanjiTable(File(assets, "single_kanji.tsv").readText())
         val lib = System.getenv("ZENZ_LIB")
@@ -70,7 +72,7 @@ object ConvEval {
             System.load(File(lib).absolutePath)
             val model = System.getenv("ZENZ_MODEL") ?: File(assets, "zenz.gguf").path
             c.zenz = Zenz.load(model, System.getenv("ZENZ_THREADS")?.toInt() ?: minOf(4, Runtime.getRuntime().availableProcessors())) ?: error("zenz model did not load: $model")
-            c.zenzGenerate = true // as in the app (Engine)
+            c.config = c.config.copy(zenzGenerate = true) // as in the app (Engine)
         }
     }
 
@@ -182,10 +184,10 @@ object ConvEval {
                 if (idx != 0) { s.uHit++; if (covers(spans, first!!.surface, answers.first())) s.uLoc++ }
             }
             for (g in sweepGaps) {
-                val keep = conv.unsureGapZenz
-                conv.unsureGapZenz = g
+                val keep = conv.config.unsureGapZenz
+                conv.config = conv.config.copy(unsureGapZenz = g)
                 val sp = conv.unsureSpans(reading, first!!.surface, ctx)
-                conv.unsureGapZenz = keep
+                conv.config = conv.config.copy(unsureGapZenz = keep)
                 val c = s.uSweep.getOrPut(g) { IntArray(3) }
                 if (sp.isNotEmpty()) { c[0]++; if (idx != 0) { c[1]++; if (covers(sp, first.surface, answers.first())) c[2]++ } }
             }

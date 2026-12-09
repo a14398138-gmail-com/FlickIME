@@ -103,8 +103,8 @@ object SlipEval {
         val conv = ConvEval.converter(File(args[0]))
         // tuning (the other slip knobs: EVAL_KEY_SLIPS, EVAL_ZENZ_SLIP_SHOW, ... in Converter)
         fun env(name: String) = System.getenv(name)?.takeIf { it.isNotEmpty() }
-        env("FORGOT_PENALTY")?.let { conv.forgotPenalty = it.toInt() }
-        env("SLIP_PENALTY")?.let { conv.slipPenalty = it.toInt() }
+        env("FORGOT_PENALTY")?.let { conv.config = conv.config.copy(forgotPenalty = it.toInt()) }
+        env("SLIP_PENALTY")?.let { conv.config = conv.config.copy(slipPenalty = it.toInt()) }
         val kinds = (env("SLIP_KINDS") ?: "mark,key,maw").split(',').map { it.trim() }.filter { it.isNotEmpty() }
         val split = args.getOrElse(2) { "dev" }
         val tallies = kinds.associateWith { Tally() }
@@ -113,9 +113,9 @@ object SlipEval {
         fun dumpLine(kind: String, reading: String, ctx: String, answer: String) {
             val w = dump ?: return
             val tried = conv.zenzSlipTried(reading, ctx)
-            conv.slipFixes = false
+            conv.config = conv.config.copy(slipFixes = false)
             val idxOff = conv.candidates(reading, ctx).indexOfFirst { it.consumed == reading.length && it.surface == answer }
-            conv.slipFixes = true
+            conv.config = conv.config.copy(slipFixes = true)
             // the narrow n-gram repair the bar falls back to when zenz offers none: -1 none, 0 wrong, 1 the answer
             val narrow = conv.slipFix(reading, wide = false)?.let { if (it.surface == answer) 1 else 0 } ?: -1
             w.println("$kind	$idxOff	$narrow	" + tried.joinToString(";") { t ->
@@ -146,9 +146,9 @@ object SlipEval {
                     if (idx == 0) t.top1++
                     if (idx in 0..1) t.top2++
                     if (idx >= 0 && idx < ConvEval.visibleCount(cands)) t.bar++
-                    conv.slipFixes = false
+                    conv.config = conv.config.copy(slipFixes = false)
                     if (conv.candidates(s.reading, e.ctx).take(2).any { it.consumed == s.reading.length && it.surface == e.surface }) t.off++
-                    conv.slipFixes = true
+                    conv.config = conv.config.copy(slipFixes = true)
                     dumpLine(kind, s.reading, e.ctx, e.surface)
                     conv.missedMaAt = emptySet()
                 }

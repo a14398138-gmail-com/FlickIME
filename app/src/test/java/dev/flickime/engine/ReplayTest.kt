@@ -17,7 +17,7 @@ class ReplayTest {
         val lmFile = File(System.getenv("LM_FILE") ?: File(assets, "lm.bin").path)
         val conv = Converter(Dictionary(map(File(assets, "dict.bin")), map(File(assets, "conn.bin"))), emptyMap(), emptyMap(),
             lm = LanguageModel(map(lmFile)))
-        conv.lmWeight = (System.getenv("LM_WEIGHT") ?: "0.45").toFloat()
+        conv.config = conv.config.copy(lmWeight = (System.getenv("LM_WEIGHT") ?: "0.45").toFloat())
         for (r in f.readLines().filter { it.isNotBlank() }) {
             val base = conv.viterbiPath(r).joinToString("") { it.second }
             val s = conv.sentences(r).take(3).joinToString(" / ") { it.surface }

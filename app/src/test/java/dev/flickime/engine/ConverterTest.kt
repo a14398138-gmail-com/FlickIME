@@ -122,7 +122,7 @@ class ConverterTest {
     }
 
     @Test fun leadCutAfterAWordComesEarlyForPartialCommits() {
-        val keep = conv.prefixTake
+        val keep = conv.config.prefixTake
         try {
             val r = "きょうはいいてんきです"
             val path = conv.bestPath(r)
@@ -130,9 +130,9 @@ class ConverterTest {
             val cut = path.dropLast(1)
             val surface = cut.joinToString("") { it.second }
             val len = cut.sumOf { it.first }
-            conv.prefixTake = 0
+            conv.config = conv.config.copy(prefixTake = 0)
             val without = conv.candidates(r).indexOfFirst { it.surface == surface && it.consumed == len }
-            conv.prefixTake = 1
+            conv.config = conv.config.copy(prefixTake = 1)
             val cands = conv.candidates(r)
             val with = cands.indexOfFirst { it.surface == surface && it.consumed == len }
             // the lead without its last word: early in the list, and earlier than without the slot
@@ -140,16 +140,16 @@ class ConverterTest {
             assertTrue(without < 0 || without > with)
             assertEquals(Candidate.Kind.SENTENCE, cands[with].kind)
         } finally {
-            conv.prefixTake = keep
+            conv.config = conv.config.copy(prefixTake = keep)
         }
     }
 
     @Test fun onePickOnAShortReadingStaysBehindTheFirst() {
         val h = conv.history
-        val keep = conv.historyJumpMinLen
+        val keep = conv.config.historyJumpMinLen
         try {
             h.clear()
-            conv.historyJumpMinLen = 3
+            conv.config = conv.config.copy(historyJumpMinLen = 3)
             val c0 = conv.candidates("うえ").map { it.surface }
             h.learn("うえ", "↑") // one explicit pick
             val held = conv.candidates("うえ").map { it.surface }
@@ -158,14 +158,14 @@ class ConverterTest {
             // a reading of three kana or more: one pick jumps to the front as before
             assertTrue(conv.historyRankKey(1, 900, readingLen = 3) < -1_000_000)
             // without the guard the one pick jumps ahead
-            conv.historyJumpMinLen = 1
+            conv.config = conv.config.copy(historyJumpMinLen = 1)
             assertEquals("↑", conv.candidates("うえ")[0].surface)
             // picked twice: to the front
-            conv.historyJumpMinLen = 3
+            conv.config = conv.config.copy(historyJumpMinLen = 3)
             h.learn("うえ", "↑")
             assertEquals("↑", conv.candidates("うえ")[0].surface)
         } finally {
-            conv.historyJumpMinLen = keep
+            conv.config = conv.config.copy(historyJumpMinLen = keep)
             h.clear()
         }
     }
@@ -311,13 +311,13 @@ class ConverterTest {
         val long = "がぎぐげござじずぜぞだぢづでど"
         assertEquals(long.substring(0, 3) + "ま" + long.substring(3), conv.slipReadings(long, setOf(3)).first())
         assertTrue(long.substring(0, 3) + "わ" + long.substring(3) in conv.slipReadings(long, setOf(3)))
-        val wa = conv.waSlipFixes
-        conv.waSlipFixes = false
+        val wa = conv.config.waSlipFixes
+        conv.config = conv.config.copy(waSlipFixes = false)
         try {
             assertTrue("かわいい" !in conv.slipReadings("がいい", emptySet()))
             assertTrue("いきます" in conv.slipReadings("いぎす", emptySet()))
         } finally {
-            conv.waSlipFixes = wa
+            conv.config = conv.config.copy(waSlipFixes = wa)
         }
     }
 
@@ -349,14 +349,14 @@ class ConverterTest {
     @Test fun repairsABracketTypedForAKana() {
         conv.history.clear()
         // what zenz chooses from (Converter.zenzSlip: gate 0, the best 3)
-        val fixes = conv.slipRepairs("だ」がきたの", conv.zenzSlipGate, emptySet(), conv.zenzSlipCandidates)
+        val fixes = conv.slipRepairs("だ」がきたの", conv.config.zenzSlipGate, emptySet(), conv.config.zenzSlipCandidates)
         assertTrue(fixes.any { it.reading == "だれがきたの" && it.sentence.surface.startsWith("誰が") })
-        val brackets = conv.bracketSlipFixes
-        conv.bracketSlipFixes = false
+        val brackets = conv.config.bracketSlipFixes
+        conv.config = conv.config.copy(bracketSlipFixes = false)
         try {
-            assertTrue(conv.slipRepairs("だ」がきたの", conv.zenzSlipGate, emptySet(), conv.zenzSlipCandidates).none { it.reading == "だれがきたの" })
+            assertTrue(conv.slipRepairs("だ」がきたの", conv.config.zenzSlipGate, emptySet(), conv.config.zenzSlipCandidates).none { it.reading == "だれがきたの" })
         } finally {
-            conv.bracketSlipFixes = brackets
+            conv.config = conv.config.copy(bracketSlipFixes = brackets)
         }
         // a bracket is never put back for a kana
         assertTrue(conv.slipRepairs("これがいい", 0, emptySet(), 5).none { '」' in it.reading || '「' in it.reading })
@@ -369,23 +369,23 @@ class ConverterTest {
         assertEquals("かいしゃにいく", conv.slipRepair("かいきゃにいく")?.reading)
         // without zenz's verdict the bar only offers the narrow repairs, unless asked to (then second)
         assertTrue(conv.candidates("かいきゃにいく").none { it.source == Candidate.Source.REPAIR })
-        val ngramWide = conv.ngramWideSlips
-        conv.ngramWideSlips = true
+        val ngramWide = conv.config.ngramWideSlips
+        conv.config = conv.config.copy(ngramWideSlips = true)
         try {
             val cands = conv.candidates("かいきゃにいく")
             assertEquals("会社に行く", cands[1].surface)
             assertEquals(Candidate.Source.REPAIR, cands[1].source)
         } finally {
-            conv.ngramWideSlips = ngramWide
+            conv.config = conv.config.copy(ngramWideSlips = ngramWide)
         }
         // correctly typed text gets no repair
         assertTrue(conv.slipFix("でんしゃにのる") == null)
-        val keySlips = conv.keySlipFixes
-        conv.keySlipFixes = false
+        val keySlips = conv.config.keySlipFixes
+        conv.config = conv.config.copy(keySlipFixes = false)
         try {
             assertTrue(conv.slipFix("かいきゃにいく") == null)
         } finally {
-            conv.keySlipFixes = keySlips
+            conv.config = conv.config.copy(keySlipFixes = keySlips)
         }
     }
 
@@ -396,12 +396,12 @@ class ConverterTest {
         assertEquals("きょうはいいてんき", conv.slipRepair("きょおはいいてんき")?.reading)
         // only zenz's verdict offers it (a wide repair), and not when switched off
         assertTrue(conv.slipFix("きょおはいいてんき", wide = false) == null)
-        val pen = conv.flickSlipPenalty
-        conv.flickSlipPenalty = -1
+        val pen = conv.config.flickSlipPenalty
+        conv.config = conv.config.copy(flickSlipPenalty = -1)
         try {
             assertTrue(conv.slipFix("きょおはいいてんき")?.surface != "今日はいい天気")
         } finally {
-            conv.flickSlipPenalty = pen
+            conv.config = conv.config.copy(flickSlipPenalty = pen)
         }
     }
 
@@ -410,18 +410,18 @@ class ConverterTest {
         val r = "はいいてんきです"
         fun scored(ctx: String) = conv.sentences(r, ctx).map { it.surface to it.score }
         val fresh = scored("")
-        val mode = conv.leftContext
+        val mode = conv.config.leftContext
         conv.leftWord = CommitLearning.Word("きょう", "今日")
-        conv.leftContext = 1
+        conv.config = conv.config.copy(leftContext = 1)
         try {
             // only while the text before the composition ends with the word
             assertEquals(fresh, scored("明日"))
             assertTrue(scored("今日") != fresh)
-            conv.leftContext = 0
+            conv.config = conv.config.copy(leftContext = 0)
             assertEquals(fresh, scored("今日"))
         } finally {
             conv.leftWord = null
-            conv.leftContext = mode
+            conv.config = conv.config.copy(leftContext = mode)
         }
     }
 
@@ -436,7 +436,7 @@ class ConverterTest {
         assertTrue(three.any { it.sentence.surface == "会社に行く" })
         assertEquals(three.size, three.map { it.sentence.surface }.distinct().size)
         assertTrue(three.zipWithNext().all { (a, b) -> a.sentence.score <= b.sentence.score })
-        assertTrue(conv.slipRepairs("でんしゃにのる", conv.slipPenalty, emptySet(), 3).isEmpty())
+        assertTrue(conv.slipRepairs("でんしゃにのる", conv.config.slipPenalty, emptySet(), 3).isEmpty())
     }
 
     @Test fun kanaPiecesThatAreNoWordAreNotLearned() {
@@ -497,9 +497,9 @@ class ConverterTest {
             for (r in readings) {
                 val base = conv.candidates(r)
                 assertTrue(base.all { it.source != null })
-                conv.singleSegmentCharBudget = Int.MAX_VALUE
+                conv.config = conv.config.copy(singleSegmentCharBudget = Int.MAX_VALUE)
                 val unbudgeted = conv.candidates(r)
-                conv.singleSegmentCharBudget = 1
+                conv.config = conv.config.copy(singleSegmentCharBudget = 1)
                 val tight = conv.candidates(r)
                 // deferred alternatives stay reachable at the end rather than being dropped
                 assertTrue(
@@ -529,7 +529,7 @@ class ConverterTest {
             }
             assertTrue(sawDeferredSameSplit)
         } finally {
-            conv.singleSegmentCharBudget = 10
+            conv.config = conv.config.copy(singleSegmentCharBudget = 10)
         }
     }
 
@@ -626,7 +626,7 @@ class ConverterTest {
     @Test
     fun shouldRunLiveZenzSkipsShortReadingsAndStronglyLearnedPicks() {
         conv.history.clear()
-        val saved = conv.liveZenzSkipPicks
+        val saved = conv.config.liveZenzSkipPicks
         try {
             // one character: the service never schedules zenz for it
             assertFalse(conv.shouldRunLiveZenz("あ"))
@@ -638,16 +638,16 @@ class ConverterTest {
             val r = "きょうはくるまでいく"
             assertTrue(conv.sentences(r).size >= 2)
             val top = Converter.pickLiveCandidate(conv.candidates(r), r.length)!!.surface
-            conv.liveZenzSkipPicks = 3
+            conv.config = conv.config.copy(liveZenzSkipPicks = 3)
             repeat(2) { conv.history.learn(r, top, weight = 1) }
             assertTrue(conv.shouldRunLiveZenz(r))
             conv.history.learn(r, top, weight = 1)
             assertFalse(conv.shouldRunLiveZenz(r))
             // the knob turns the rule off
-            conv.liveZenzSkipPicks = 0
+            conv.config = conv.config.copy(liveZenzSkipPicks = 0)
             assertTrue(conv.shouldRunLiveZenz(r))
         } finally {
-            conv.liveZenzSkipPicks = saved
+            conv.config = conv.config.copy(liveZenzSkipPicks = saved)
             conv.history.clear()
         }
     }
@@ -690,32 +690,32 @@ class ConverterTest {
         // prefix completions kept as predictions on their own reading (last-resort entries)
         assertTrue(c.any { it.kind == Candidate.Kind.PREDICTION && it.fullReading != null && it.consumed in 1 until r.length })
         // when the ranking keeps only the best path, the other N-best paths are still listed
-        conv.nbestKeep = 1
+        conv.config = conv.config.copy(nbestKeep = 1)
         try {
             val r2 = "あしたはきょうよりさむいですね"
             val c2 = conv.candidates(r2)
             assertTrue(c2.any { it.kind == Candidate.Kind.SENTENCE && it.consumed == r2.length && it.source == Candidate.Source.DEFERRED_ALT })
         } finally {
-            conv.nbestKeep = Converter.NBEST
+            conv.config = conv.config.copy(nbestKeep = Converter.NBEST)
         }
     }
 
     @Test fun unsureSpansMarkOnlyTheWordThatDiffers() {
-        val keep = conv.unsureGapNgram
+        val keep = conv.config.unsureGapNgram
         try {
             val shown = conv.sentences("きかいを").first { it.surface != "きかいを" }.surface
             // every other sentence counts as close: only the word they spell differently is marked, not を
-            conv.unsureGapNgram = 1_000_000
+            conv.config = conv.config.copy(unsureGapNgram = 1_000_000)
             assertEquals(listOf(0..1), conv.unsureSpans("きかいを", shown))
             // nothing close: no mark
-            conv.unsureGapNgram = 0
+            conv.config = conv.config.copy(unsureGapNgram = 0)
             assertEquals(emptyList<IntRange>(), conv.unsureSpans("きかいを", shown))
             // the kana itself, or text that is not one of the ranked sentences (a repair, a learned pick): no mark
-            conv.unsureGapNgram = 1_000_000
+            conv.config = conv.config.copy(unsureGapNgram = 1_000_000)
             assertEquals(emptyList<IntRange>(), conv.unsureSpans("きかいを", "きかいを"))
             assertEquals(emptyList<IntRange>(), conv.unsureSpans("きかいを", "全然違う"))
         } finally {
-            conv.unsureGapNgram = keep
+            conv.config = conv.config.copy(unsureGapNgram = keep)
         }
     }
 
@@ -756,25 +756,34 @@ class ConverterTest {
     @Test
     fun splitBarCanPutTheJoinedSentenceAfterTheLeftCandidates() {
         val typed = "きょうはくるまでいく"
-        val keep = conv.splitJoinedAt
+        val keep = conv.config.splitJoinedAt
         try {
-            conv.splitJoinedAt = 0
+            conv.config = conv.config.copy(splitJoinedAt = 0)
             val before = conv.liveSplit(typed, 4)
             assertEquals(typed.length, before.candidates.first().consumed)
             assertEquals(before.candidates.first(), before.joined)
             // the default: after the left half's candidates
-            conv.splitJoinedAt = 99
+            conv.config = conv.config.copy(splitJoinedAt = ConverterConfig.JOINED_AFTER_LEFT)
             val last = conv.liveSplit(typed, 4)
             val at = last.candidates.indexOf(last.joined)
             assertTrue(at > 0 && last.candidates.subList(0, at).all { it.consumed == 4 })
             assertEquals(before.joined, last.joined)
-            conv.splitJoinedAt = 1
+            conv.config = conv.config.copy(splitJoinedAt = 1)
             val after = conv.liveSplit(typed, 4)
             // the left half's lead first, the joined sentence second; the same candidates otherwise
             assertEquals(4, after.candidates[0].consumed)
             assertEquals(before.joined, after.candidates[1])
             assertEquals(before.joined, after.joined)
             assertEquals(before.candidates.map { it.surface to it.consumed }.toSet(), after.candidates.map { it.surface to it.consumed }.toSet())
-        } finally { conv.splitJoinedAt = keep }
+        } finally { conv.config = conv.config.copy(splitJoinedAt = keep) }
+    }
+
+    @Test
+    fun theTuningWithoutOverridesIsTheAppDefault() {
+        // the eval harness and the app must start from the same tuning
+        assertEquals(ConverterConfig(), ConverterConfig.fromEnv { null })
+        assertEquals(ConverterConfig.JOINED_AFTER_LEFT, ConverterConfig().splitJoinedAt)
+        val c = ConverterConfig.fromEnv { if (it == "EVAL_ZENZ_KATA_FIRST") "0" else null }
+        assertEquals(ConverterConfig().copy(zenzKataFirst = false), c)
     }
 }

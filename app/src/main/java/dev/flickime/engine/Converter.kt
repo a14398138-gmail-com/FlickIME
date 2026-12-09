@@ -11,14 +11,30 @@ class Converter(
     private val lm: LanguageModel? = null,
     /** POS ids allowed as dictionary predictions (assets/predict_ids.txt); null = all. */
     private val predictIds: Set<Int>? = null,
+    /** Tuning: the knobs measured over the releases ([ConverterConfig]); the app uses the defaults. */
+    config: ConverterConfig = ConverterConfig(),
 ) {
-    /** Kana numbers become digit nodes in the lattice ([JaNumbers]); cost = numberCost + numberCostPerChar per kana. */
-    var numbers = true
-    var numberCost = System.getenv("EVAL_NUMBER_COST")?.toInt() ?: 4000
-    var numberCostPerChar = 0
+    /**
+     * The tuning in use. Immutable: to change it, swap the whole value (`config = config.copy(...)`); the app does
+     * that for its two settings (wide slip repairs, particles as next words), tests and the eval harness for their
+     * experiments. Each knob is read through a private alias of the same name below.
+     */
+    var config: ConverterConfig = config
+        set(v) {
+            val old = field
+            field = v
+            // what is cached was converted with the old values: a new LM weight changes every conversion, and a slip
+            // verdict made with the switch the other way must not stand (it is not part of the key)
+            if (old.lmWeight != v.lmWeight) synchronized(this) {
+                cache.clear(); zenzCache.clear(); zenzAllOrder.clear(); zenzSlipCache.clear(); slipCache.clear(); slipListCache.clear()
+            } else if (old.zenzSlipFixes != v.zenzSlipFixes) synchronized(this) { zenzSlipCache.clear() }
+        }
 
-    /** Cost of a bare one-kana node that keeps the lattice connected (tuning knob). */
-    var unkNodeCost = 12000
+    private val numbers get() = config.numbers
+    private val numberCost get() = config.numberCost
+    private val numberCostPerChar get() = config.numberCostPerChar
+
+    private val unkNodeCost get() = config.unkNodeCost
 
     /** reading -> single kanji in Mozc's frequency order (assets/single_kanji.tsv), shown after the words. */
     @Volatile var singleKanji: Map<String, String> = emptyMap()
@@ -30,9 +46,7 @@ class Converter(
         return out
     }
 
-    /** How much the language model counts against the dictionary costs when ranking sentences. */
-    var lmWeight = DEFAULT_LM_WEIGHT
-        set(v) { field = v; synchronized(this) { cache.clear(); zenzCache.clear(); zenzAllOrder.clear(); zenzSlipCache.clear(); slipCache.clear(); slipListCache.clear() } }
+    private val lmWeight get() = config.lmWeight
 
     /**
      * [entry] >= 0 points into the system dictionary; otherwise [text] holds the surface.
@@ -98,8 +112,8 @@ class Converter(
         val cap = when (len) { 1 -> boostCap1; 2 -> boostCap2; else -> Int.MAX_VALUE }
         return minOf(cost, minCost) - minOf(sc, cap)
     }
-    var boostCap1 = 150
-    var boostCap2 = 500
+    private val boostCap1 get() = config.boostCap1
+    private val boostCap2 get() = config.boostCap2
     private fun boosted(w: UserDictionary.Word): Int = USER_COST - boost(w.reading, w.surface)
 
     private fun punctuation(c: Char): Pair<Int, Int>? = when (c) {
@@ -547,19 +561,9 @@ class Converter(
      * language model reads a sentence as following that word instead of starting one ([leftContext]).
      */
     @Volatile var leftWord: CommitLearning.Word? = null
-    /**
-     * 0 = sentences always start fresh; 1 = the left word (when the LM knows it) is the first word's bigram context,
-     * and the user's pair (left word, first word) counts as the pairs inside a sentence do; 2 = as 1, but the n-gram
-     * cost is the better of the two starts. Off: the context applies to about half the commits of the author's log
-     * (12/04 / 12/07 dev 55 / 44%), but zenz already reads the text before the composition, so the conversions did
-     * not get better (one 95.3 / 94.3 → 95.3 / 94.3, top1 87.4 / 86.1 → 87.4 / 85.9 with 2 and without the pairs; zenz
-     * off: one ±0.2, top1 ±0.5 in every mode).
-     */
-    var leftContext = System.getenv("EVAL_LEFT_CONTEXT")?.toInt() ?: 0
-    /** The user's pair (left word, first word) counts ([leftContext] 1 and 2). */
-    var leftPairs = (System.getenv("EVAL_LEFT_PAIRS") ?: "1") == "1"
-    /** The n-gram reads a sentence after the left word at all (else only [leftPairs]). */
-    var leftLm = (System.getenv("EVAL_LEFT_LM") ?: "1") == "1"
+    private val leftContext get() = config.leftContext
+    private val leftPairs get() = config.leftPairs
+    private val leftLm get() = config.leftLm
 
     /** The left word for a sentence typed after [context]: its surface and its LM hash (0 when the LM lacks it). */
     private class Left(val surface: String, val hash: Long) {
@@ -651,58 +655,21 @@ class Converter(
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?) = size > 64
     }
 
-    /** Paths taken from the lattice, and how many of them (best by the LM) are kept for zenz. */
-    // search wider than what zenz scores: the cheapest path can hide from the 8-path A* behind its
-    // Viterbi heuristic (真空|ライン vs 真空|ら|院), and the extra paths only cost trigram lookups
-    // 24 (from the GLM loop of 11/29): full log ksr +0.4 / +0.5, one +0.1 / +0.2 (dev / test)
-    var nbestSearch = 24
-    var nbestKeep = NBEST
+    private val nbestSearch get() = config.nbestSearch
+    private val nbestKeep get() = config.nbestKeep
 
-    /** Add zenz's greedy generation to the candidates it scores (tuning knobs). */
-    var zenzGenerate = false
-    var zenzGenPenalty = -2000
+    private val zenzGenerate get() = config.zenzGenerate
+    private val zenzGenPenalty get() = config.zenzGenPenalty
 
-    /**
-     * The whole-reading word buckets (dictionary words, English, symbols, single kanji) follow zenz's order: the
-     * order of the one-word sentences it scored with the others, then the words it did not score, as before.
-     * 0 = off (dictionary order); 1 = zenz's NLL alone for words added to the batch ([zenzAllWords]), 2 = their own
-     * n-gram cost counts too ([zenzRerank]'s formula), 3 = the best sentence's cost stands in for theirs.
-     * Overnight loop of 12/09 (DeepSeek), re-measured on both logs (12/04, 12/08), dev and test, zenz on: with no
-     * word added to the batch ([zenzAllWords] 0, [zenzAllRank] 0) the answer is visible in the bar in 4 more rows
-     * (one +0.1 / +0.2 / +0.1 / 0 pt), first places do not move and zenz scores the same batch as before.
-     */
-    var zenzAll = System.getenv("EVAL_ZENZ_ALL")?.toInt() ?: 1
-    /**
-     * How many whole-reading words the N-best lacks join the zenz batch (they take the re-conversions' room; at most
-     * 15 in all). 0 (default): none. 8 (DeepSeek's pick, with [zenzAllRank] 1 and [zenzAllKata]) gains on 12/08
-     * dev, the split it was tuned on (top1 86.3 -> 86.6%), but loses first places on the other three splits
-     * (12/04 dev 87.4 -> 86.9, 12/04 test 86.6 -> 86.3, 12/08 test 83.9 -> 83.4%; 18 first places lost, 11 won);
-     * with [zenzAllRank] 0 it still costs 3 first places, as fewer re-conversions get scored.
-     */
-    var zenzAllWords = System.getenv("EVAL_ZENZ_ALL_K")?.toInt() ?: 0
-    /** 1 = a word whose zenz total beats the best sentence's joins the sentence ranking (it can come first). */
-    var zenzAllRank = System.getenv("EVAL_ZENZ_ALL_RANK")?.toInt() ?: 0
-    /** Also score the reading written in katakana as a word, when words join the batch ([zenzAllWords] > 0). */
-    var zenzAllKata = (System.getenv("EVAL_ZENZ_ALL_KATA") ?: "1") != "0"
-    /**
-     * The reading in katakana takes the first place when the best sentence looks broken ([looksBroken]: an unknown
-     * katakana word the n-gram cut into kana and kanji) and zenz scores the katakana at least [zenzKataGap] nats
-     * better. zenz scores it alone, only then, so every other reading is ranked as before.
-     * Both logs (12/04, 12/08), dev and test, zenz on: the check fires for 7 of 3218 conversions; with
-     * [zenzKataCost] 0 the katakana answer comes first in 4 more rows (12/08 dev 2, 12/08 test 2), no first place
-     * is lost, AJIMEE / casual / prediction the same, no speed change; with 1, 2 more rows. The shapes were drawn
-     * from those very rows (the misses of DeepSeek's [zenzAllWords] run), so new logs have to confirm them.
-     */
-    var zenzKataFirst = (System.getenv("EVAL_ZENZ_KATA_FIRST") ?: "1") != "0"
-    var zenzKataGap = System.getenv("EVAL_ZENZ_KATA_GAP")?.toFloat() ?: 0f
-    /**
-     * The n-gram cost the katakana counts with: 0 (default) = none (the broken sentence's high cost counts against
-     * it), 1 = the best sentence's (only zenz decides).
-     */
-    var zenzKataCost = System.getenv("EVAL_ZENZ_KATA_COST")?.toInt() ?: 0
+    private val zenzAll get() = config.zenzAll
+    private val zenzAllWords get() = config.zenzAllWords
+    private val zenzAllRank get() = config.zenzAllRank
+    private val zenzAllKata get() = config.zenzAllKata
+    private val zenzKataFirst get() = config.zenzKataFirst
+    private val zenzKataGap get() = config.zenzKataGap
+    private val zenzKataCost get() = config.zenzKataCost
 
-    /** Weight of the n-gram score (per 1000) against zenz's log-likelihood (nats). */
-    var zenzWeight = 0.15f
+    private val zenzWeight get() = config.zenzWeight
     private val zenzCache = object : LinkedHashMap<String, List<Sentence>>(32, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<Sentence>>?) = size > 24
     }
@@ -714,31 +681,11 @@ class Converter(
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<String>>?) = size > 24
     }
 
-    /** zenz judges slip repairs ([slipRepair]): the repair is scored with the reading as it was meant. */
-    var zenzSlipFixes = (System.getenv("EVAL_ZENZ_SLIPS") ?: "1") == "1"
-        // a verdict made with the switch the other way must not stand (it is not part of the key)
-        set(v) { if (field != v) { field = v; synchronized(this) { zenzSlipCache.clear() } } }
-    /** How much more natural (n-gram) a repair must read to be shown to zenz at all (looser than [slipPenalty]). */
-    var zenzSlipGate = System.getenv("EVAL_ZENZ_SLIP_GATE")?.toInt() ?: 0
-    /**
-     * A repair is offered (second place) when its zenz total is at least this much below the best sentence's (nats),
-     * and takes the first place when it is [zenzSlipFirst] below. Author's log, dev (12/04 / 12/07), with the narrow
-     * repairs as the fallback: the conversion of a slipped reading is in the top two for 48.6 / 50.2% (forgotten mark),
-     * 40.2 / 40.9% (neighbouring key), 60.7 / 61.6% (ま / わ ⇄ ゛), first for 14.5 / 15.7, 10.1 / 14.7, 33.3 / 33.4%;
-     * a wrong repair is in the bar for 2.4 / 3.0% of correctly typed readings, first for 0.3 / 0.0%. Offered at 0
-     * instead: about 5 pt more in the top two, but a wrong repair for about 7-8% (docs/HANDOFF.md 1.39).
-     */
-    var zenzSlipShow = System.getenv("EVAL_ZENZ_SLIP_SHOW")?.toFloat() ?: -1f
-    var zenzSlipFirst = System.getenv("EVAL_ZENZ_SLIP_FIRST")?.toFloat() ?: 3f
-    /**
-     * How many repairs (distinct conversions, best n-gram first) zenz scores; it offers the one it finds most natural
-     * (the n-gram's best is often not the one meant: ひほん → 資本 before 日本). 3 instead of 1, dev 12/04 / 12/07: in the
-     * top two 48.4 / 50.2 → 51.9 / 51.7% (forgotten mark), 40.2 / 40.9 → 44.6 / 45.2% (neighbouring key), 60.7 / 61.6 →
-     * 61.6 / 61.3% (ま / わ ⇄ ゛); a wrong repair for 2.4 / 3.0 → 2.7 / 3.0% of correctly typed readings. 4 with
-     * [flickSlipPenalty] on: about 0.5 pt more of each kind in the top two, but zenz's ranking (which waits for the
-     * repairs' verdict) takes 8-12% longer than with 1 (AJIMEE / casual), 3 only 2-3%.
-     */
-    var zenzSlipCandidates = System.getenv("EVAL_ZENZ_SLIP_K")?.toInt() ?: 3
+    private val zenzSlipFixes get() = config.zenzSlipFixes
+    private val zenzSlipGate get() = config.zenzSlipGate
+    private val zenzSlipShow get() = config.zenzSlipShow
+    private val zenzSlipFirst get() = config.zenzSlipFirst
+    private val zenzSlipCandidates get() = config.zenzSlipCandidates
 
     /**
      * What zenz made of the slip repairs of a reading: the one it liked best, [margin] = its total minus the best
@@ -1177,19 +1124,10 @@ class Converter(
         return withDigits
     }
 
-    /**
-     * Re-conversion (Gboard-style): each of [sens] with one word, or two neighbouring words taken together, swapped
-     * for another word of the same piece of the reading (先生の講演 → 先生の公演, 小|銭入れ → 小銭入れ). The words
-     * come from the dictionary and the user's own words, the user's picks first; only words the language model has
-     * seen or the user has written (to the LM every unseen word costs the same, which makes rare entries look as
-     * good as common ones). Scored as the sentence it came from plus the LM's change, minus the user's liking of the
-     * new word; best first. Pieces of one kana (particles) are left alone.
-     */
-    var reconvertFrom = 2
-    var reconvertPerWord = 4
-    var reconvertTake = 4
-    /** How many re-conversions zenz scores along with the N-best (at most [ZENZ_MAX_CANDIDATES] in all). */
-    var reconvertZenz = 4
+    private val reconvertFrom get() = config.reconvertFrom
+    private val reconvertPerWord get() = config.reconvertPerWord
+    private val reconvertTake get() = config.reconvertTake
+    private val reconvertZenz get() = config.reconvertZenz
 
     private fun reconversions(reading: String, sens: List<Sentence>, left: Left? = null): List<Sentence> {
         val m = lm ?: return emptyList()
@@ -1288,12 +1226,8 @@ class Converter(
 
     /** Positions in the reading where the ゛ key was pressed and did nothing (a ま / わ that hit ゛), from the IME. */
     @Volatile var missedMaAt: Set<Int> = emptySet()
-    /** How much more natural (lattice + LM cost) the repaired reading must be before it is offered. */
-    // synthetic slips from the author's log (11/23-28): 79.8% repaired into the top two, and a repair shown
-    // in the top three for 0.2% of correctly typed readings; one / ksr unchanged
-    var slipPenalty = 2000
-    /** ゛ ⇄ わ slips as well as ゛ ⇄ ま (わ sits right of the ゛゜小 key). */
-    var waSlipFixes = (System.getenv("EVAL_WA_SLIPS") ?: "1") == "1"
+    private val slipPenalty get() = config.slipPenalty
+    private val waSlipFixes get() = config.waSlipFixes
 
     /**
      * Readings one ま / わ ⇄ ゛ slip away from [reading]: X + ま where ゛ was meant (ありかまとう → ありがとう),
@@ -1346,12 +1280,7 @@ class Converter(
     /** The repaired reading's best conversion when it reads far more naturally than what was typed, else null. */
     fun slipFix(reading: String, wide: Boolean = true): Sentence? = slipRepair(reading, wide = wide)?.sentence
 
-    /**
-     * Without zenz's verdict only the narrow repairs (a forgotten ゛ / ゜ / 小, ま ⇄ ゛) are offered: from the n-gram
-     * score alone the wide ones (a neighbouring key, わ ⇄ ゛) put a wrong repair in the bar far too often (12/04 dev:
-     * noise 1.5 → 9.5%). With zenz loaded, its verdict replaces this as soon as it has ranked the reading.
-     */
-    var ngramWideSlips = (System.getenv("EVAL_NGRAM_WIDE") ?: "0") == "1"
+    private val ngramWideSlips get() = config.ngramWideSlips
 
     /**
      * The best repair of one slip in [reading] when it reads at least [gate] more naturally (lattice + LM cost)
@@ -1427,27 +1356,13 @@ class Converter(
         return res
     }
 
-    /** Repairs ゛ / ゜ / 小 the user forgot anywhere in the reading (ひきたせたら → 引き出せたら, いかりて → 怒りで). */
-    var forgotMarkFixes = true
-    /** What each word with a mark put back costs on top of its dictionary cost. */
-    var forgotPenalty = 300
-    /** Repairs a kana that landed on the key above / below / left / right with the flick meant ([KeySlips]: ひほん → 日本). */
-    var keySlipFixes = (System.getenv("EVAL_KEY_SLIPS") ?: "1") == "1"
-    /** What each word with a neighbouring key's kana put back costs on top of its dictionary cost. */
-    var keySlipPenalty = System.getenv("EVAL_KEY_SLIP_PENALTY")?.toInt() ?: 1000
-    /** The same for the kana of a diagonal key (negative: not tried; 8 of the 96 one-kana slips of the 12/07 log). */
-    var diagSlipPenalty = System.getenv("EVAL_DIAG_SLIP_PENALTY")?.toInt() ?: -1
-    /**
-     * The same for another flick of the same key (きょう for きょお; negative: not tried; 23 of the 96 one-kana slips of
-     * the 12/07 log, after 47 on a neighbouring key). Only zenz's verdict offers these ([ngramWideSlips]). At 2000 (4
-     * repairs) instead of off (zenz, dev 12/04 / 12/07): such slips in the top two 0 → 37.1 / 38.3%; forgotten mark
-     * 51.9 / 51.7 → 51.9 / 50.7, neighbouring key 44.6 / 45.2 → 43.6 / 43.1, ま / わ ⇄ ゛ 61.6 / 61.3 → 61.4 / 61.3%;
-     * a wrong repair in the bar for 2.7 / 3.0 → 3.2 / 3.3% of correctly typed readings (first 0.3 / 0.0%, the same).
-     * At 1000 the other kinds lose more to its repairs (forgotten mark 49.3 / 49.9, neighbouring key 42.1 / 41.1%).
-     */
-    var flickSlipPenalty = System.getenv("EVAL_FLICK_SLIP_PENALTY")?.toInt() ?: 2000
-    /** A 「」 typed for a kana of a key next to や's, or for や / ゆ / よ, is repaired too (だ」が → 誰が). */
-    var bracketSlipFixes = (System.getenv("EVAL_BRACKET_SLIPS") ?: "1") == "1"
+    private val forgotMarkFixes get() = config.forgotMarkFixes
+    private val forgotPenalty get() = config.forgotPenalty
+    private val keySlipFixes get() = config.keySlipFixes
+    private val keySlipPenalty get() = config.keySlipPenalty
+    private val diagSlipPenalty get() = config.diagSlipPenalty
+    private val flickSlipPenalty get() = config.flickSlipPenalty
+    private val bracketSlipFixes get() = config.bracketSlipFixes
 
     /** What [c] may have been meant as (one slip), and what each costs; null if nothing. */
     private fun slipForms(c: Char, wide: Boolean): Pair<String, IntArray>? {
@@ -1812,25 +1727,11 @@ class Converter(
         return sum + dict.connection(prevRid, 0)
     }
 
-    /**
-     * How much worse zenz must score a previously picked candidate than the leading sentence before
-     * [reorder] stops jumping it to the front (0 = off).
-     */
-    var reorderZenzGap = 3.0f
-    /**
-     * The same for readings of one or two kana, which are typed for many different words: a pick of the kana or of
-     * a kanji there that zenz finds clearly worse in this context than the first stays behind it (12/08 dev top1
-     * 86.1 -> 86.3%, 12/04 and both tests the same; 0.5 / 0.0 the same as 1.0, 2.0 no change).
-     */
-    var reorderZenzGapShort = System.getenv("EVAL_REORDER_ZGAP_SHORT")?.toFloat() ?: 1.0f
+    private val reorderZenzGap get() = config.reorderZenzGap
+    private val reorderZenzGapShort get() = config.reorderZenzGapShort
 
-    /**
-     * How far the best conversion must trail the plain kana (when the kana is the best sentence) in the
-     * word model's cost, and by how much zenz must also disfavor it (its total score), before the kana
-     * keeps the first slot. Below either margin the conversion keeps it, as before.
-     */
-    var kanaFirstCostGap = 3000
-    var kanaFirstZenzGap = 4.0f
+    private val kanaFirstCostGap get() = config.kanaFirstCostGap
+    private val kanaFirstZenzGap get() = config.kanaFirstZenzGap
 
     /** Is [conv] clearly less likely than the plain-kana sentence [kana], by both the word model and zenz? */
     private fun conversionFarBehind(kana: Sentence, conv: Sentence): Boolean =
@@ -1853,11 +1754,7 @@ class Converter(
         else -> index - score / 450.0
     }
 
-    /**
-     * Readings shorter than this need two picks before a picked candidate jumps ahead of the first. Off (1): at 3
-     * it fixed one 12/08 dev case that [reorderZenzGapShort] fixes too and lost another (2 the same as off).
-     */
-    var historyJumpMinLen = System.getenv("EVAL_HIST_MINLEN")?.toInt() ?: 1
+    private val historyJumpMinLen get() = config.historyJumpMinLen
 
     /**
      * Within each group of candidates covering the same reading length, things the user picked
@@ -2306,24 +2203,12 @@ class Converter(
         return out.values.toList()
     }
 
-    /** Words offered right after a commit, before anything is typed (zero query, Mozc's next-word prediction). */
-    var nextWordPredictions = (System.getenv("EVAL_ZQ") ?: "1") == "1"
-    /** Learn what comes after a word ([UserHistory.learnNext]). */
-    var nextWordLearning = (System.getenv("EVAL_ZQ_LEARN") ?: "1") == "1"
-    /** Also learn the next words inside one composition (a sentence's words), not only from one composition to the next. */
-    var nextWordWithin = (System.getenv("EVAL_ZQ_WITHIN") ?: "1") == "1"
-    var nextWordLimit = System.getenv("EVAL_ZQ_LIMIT")?.toInt() ?: 6
-    /** How often a word must have come next before it is offered. */
-    var nextWordMinCount = System.getenv("EVAL_ZQ_MIN")?.toInt() ?: 1
-    /**
-     * Which next words are not offered: 0 = none left out, 1 = particles / auxiliaries and other words the
-     * dictionary does not predict (by part of speech; the author turned particle endings off), 2 = also plain
-     * kana of 1–2 characters. PredEval dev ksr (12/04 / 12/07 logs): off 7.0 / 12.0%, 0: 7.9 / 13.7%,
-     * 1: 7.6 / 12.8%, 2: 7.6 / 12.7%; learning only from one composition to the next: 7.3 / 12.3%;
-     * at least 2 sightings: 7.3 / 12.4%. With the bar narrowed by its buttons (244 dp), 0: 7.7 / 13.7%,
-     * 1: 7.5 / 12.8%. 0 from 1.38 at the author's request (the app's setting can switch back to 1).
-     */
-    var nextWordFilter = System.getenv("EVAL_ZQ_FILTER")?.toInt() ?: 0
+    private val nextWordPredictions get() = config.nextWordPredictions
+    private val nextWordLearning get() = config.nextWordLearning
+    private val nextWordWithin get() = config.nextWordWithin
+    private val nextWordLimit get() = config.nextWordLimit
+    private val nextWordMinCount get() = config.nextWordMinCount
+    private val nextWordFilter get() = config.nextWordFilter
 
     /**
      * Words that came right after the word [context] ends with (the longest such word): the user's own
@@ -2362,17 +2247,12 @@ class Converter(
         return nextWordFilter >= 2 && s == r && s.length <= 2
     }
 
-    /** Complete the word still being typed at the end of a longer reading (きょうはさぶえ → 今日はサブエージェント). */
-    var tailPredictions = (System.getenv("EVAL_TAIL") ?: "1") == "1"
-    var tailMin = System.getenv("EVAL_TAIL_MIN")?.toInt() ?: 2
-    var tailMax = System.getenv("EVAL_TAIL_MAX")?.toInt() ?: 6
-    var tailTake = System.getenv("EVAL_TAIL_TAKE")?.toInt() ?: 2
-    var tailOwnOnly = System.getenv("EVAL_TAIL_OWN") == "1"
-    /**
-     * Where the completion of the last word is offered: 0 = with the other predictions (and on its own at
-     * TAIL_FIRST), 1 = after the exact words, 2 = after the kana.
-     */
-    var tailPos = System.getenv("EVAL_TAIL_POS")?.toInt() ?: 0
+    private val tailPredictions get() = config.tailPredictions
+    private val tailMin get() = config.tailMin
+    private val tailMax get() = config.tailMax
+    private val tailTake get() = config.tailTake
+    private val tailOwnOnly get() = config.tailOwnOnly
+    private val tailPos get() = config.tailPos
 
     fun tailCandidates(reading: String, context: String): List<Candidate> =
         if (!tailPredictions) emptyList() else tailCandidates(tailCompletions(reading, context), reading.length)
@@ -2407,26 +2287,13 @@ class Converter(
         return res.sortedBy { it.second }.distinctBy { it.first.surface }.take(tailTake).map { it.first }
     }
 
-    /** The first word of the best split is offered on its own (for a partial commit) from this many words on. */
-    var firstWordMinWords = 3
-    /**
-     * Partial commits (12/08 review, experiment 1): how many cuts of the lead after its 2nd, 3rd, ... word follow the
-     * first-word slots ([Candidate.Source.LEAD_PREFIX]; 0 = none), longest first ([prefixOrder] 0) or shortest first
-     * (1); and whether the lead cut right before its first unsure word follows the first candidates.
-     * Measured off (1.45): 1 slot gains one partial commit on 12/08 dev (21.6 -> 24.3%) but costs 0.2-0.4 pt of
-     * answers visible in the bar on both dev splits; the unsure cut loses a partial commit on 12/04.
-     */
-    var prefixTake = System.getenv("EVAL_PREFIX_TAKE")?.toInt() ?: 0
-    var prefixOrder = System.getenv("EVAL_PREFIX_ORDER")?.toInt() ?: 0
-    var prefixBeforeUnsure = System.getenv("EVAL_PREFIX_UNSURE") == "1"
-    /** How many first words of the next best sentences follow it (when they start with another word). */
-    var altFirstWords = 1
-    /**
-     * A runner-up sentence this close to the best one comes before the first words: zenz's score (nats), or the
-     * n-gram score when zenz has not ranked the reading.
-     */
-    var runnerUpGapZenz = 2.0f
-    var runnerUpGapNgram = 800
+    private val firstWordMinWords get() = config.firstWordMinWords
+    private val prefixTake get() = config.prefixTake
+    private val prefixOrder get() = config.prefixOrder
+    private val prefixBeforeUnsure get() = config.prefixBeforeUnsure
+    private val altFirstWords get() = config.altFirstWords
+    private val runnerUpGapZenz get() = config.runnerUpGapZenz
+    private val runnerUpGapNgram get() = config.runnerUpGapNgram
 
     private fun closeRunnerUp(best: Sentence, second: Sentence): Boolean =
         if (!best.zenz.isNaN() && !second.zenz.isNaN()) second.zenz - best.zenz < runnerUpGapZenz
@@ -2447,14 +2314,9 @@ class Converter(
         return diff
     }
 
-    /**
-     * How close (zenz total, or n-gram cost when zenz has not ranked the reading) another sentence has to come for
-     * the first conversion to count as unsure where the two differ ([unsureSpans]).
-     */
-    var unsureGapZenz = System.getenv("EVAL_UNSURE_GAP")?.toFloat() ?: 1.0f
-    var unsureGapNgram = System.getenv("EVAL_UNSURE_GAP_NGRAM")?.toInt() ?: 300
-    /** At most this many rivals are compared (the closest ones). */
-    var unsureRivals = 2
+    private val unsureGapZenz get() = config.unsureGapZenz
+    private val unsureGapNgram get() = config.unsureGapNgram
+    private val unsureRivals get() = config.unsureRivals
 
     /**
      * The parts of [shown] (the conversion shown first for the whole of [reading]) that a nearly-as-likely sentence
@@ -2510,19 +2372,12 @@ class Converter(
         return out
     }
 
-    var predictionsFirst = true
-    var altSkip = true
-    /**
-     * How many characters of alternative sentences with the lead sentence's split are worth prime bar places
-     * (one same-split alternative is always kept; the rest wait at the end). A different split may be what
-     * the user meant, so those are not counted.
-     */
-    var singleSegmentCharBudget = 10
-    var slipFixes = true
-    // particle / auxiliary endings (聞いた → 聞いたけど): off at the author's request
-    var phrasePredictions = false
-    // ？ / ！ endings: off — on the author's full log (11/23–28) they cost ksr 0.1 / 0.3 pt (dev / test)
-    var punctPredictions = false
+    private val predictionsFirst get() = config.predictionsFirst
+    private val altSkip get() = config.altSkip
+    private val singleSegmentCharBudget get() = config.singleSegmentCharBudget
+    private val slipFixes get() = config.slipFixes
+    private val phrasePredictions get() = config.phrasePredictions
+    private val punctPredictions get() = config.punctPredictions
 
     /** Function words a converted word can grow into while typing (generic grammar, not vocabulary). */
     private val phraseTails = listOf(
@@ -2673,16 +2528,7 @@ class Converter(
     /** Result of splitting [reading] at a forced cursor boundary during live conversion. */
     data class LiveSplit(val leftSurface: String, val rightSurface: String, val candidates: List<Candidate>, val joined: Candidate? = null)
 
-    /**
-     * Where the joined sentence goes in [liveSplit]'s bar: after this many of the left half's candidates (0 = first,
-     * the default 99 = after all of them, before the kana).
-     * The live display and Enter take it from [LiveSplit.joined] wherever it is.
-     * Partial commits scored in this bar (ConvEval `split=`; 12/04 dev / test, 12/08 dev / test, zenz on): first
-     * 81.5 / 69.2 / 78.4 / 75.5%; after 1: 81.5 / 80.8 / 81.1 / 79.2%; after 2: 85.2 / 80.8 / 81.1 / 81.1%; after all
-     * (99): 88.9 / 84.6 / 83.8 / 92.5% (17 more rows, none lost). The cost, the joined sentence leaving the bar for
-     * whoever taps it rather than pressing Enter, is not in the old logs (1.45's `bar=split` will show it).
-     */
-    var splitJoinedAt = System.getenv("EVAL_SPLIT_JOINED_AT")?.toInt() ?: 99
+    private val splitJoinedAt get() = config.splitJoinedAt
 
     /**
      * Converts [reading] split at [splitAt] into two independently converted halves (`[0..k]` + `[k..n]`)
@@ -2718,11 +2564,7 @@ class Converter(
         return LiveSplit(leftSurface, rightSurface, out.values.toList(), out[joined.surface to n] ?: joined)
     }
 
-    /**
-     * Live Conversion: skip the zenz pass when the exact reading+surface has been committed this many
-     * times (0 = off). A pick repeated this often is already the n-gram top, and zenz rarely overrides it.
-     */
-    var liveZenzSkipPicks = 3
+    private val liveZenzSkipPicks get() = config.liveZenzSkipPicks
 
     /**
      * Whether Live Conversion should spend a zenz pass on [reading]: false when zenz cannot reorder anything

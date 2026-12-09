@@ -74,8 +74,8 @@ object CommitLearning {
     fun learnPairs(conv: Converter, words: List<Word>, undo: UserHistory.Undo? = null, before: Word? = null) {
         val h = conv.history
         for (i in 1 until words.size) h.learnPair(words[i - 1].surface, words[i].surface, undo)
-        if (!conv.nextWordLearning) return
+        if (!conv.config.nextWordLearning) return
         if (before != null && words.isNotEmpty()) h.learnNext(before.surface, words[0].reading, words[0].surface, undo)
-        if (conv.nextWordWithin) for (i in 1 until words.size) h.learnNext(words[i - 1].surface, words[i].reading, words[i].surface, undo)
+        if (conv.config.nextWordWithin) for (i in 1 until words.size) h.learnNext(words[i - 1].surface, words[i].reading, words[i].surface, undo)
     }
 }

@@ -39,16 +39,10 @@ object PredEval {
             Kana.parseTable(File(assets, "en.tsv").readText()), Kana.parseTable(File(assets, "symbols.tsv").readText()),
             lm = LanguageModel(map(File(assets, "lm.bin"))).also { lm -> System.getenv("EVAL_UNK_SCALE")?.let { lm.unkScale = it.toFloat() } },
             predictIds = File(assets, "predict_ids.txt").readText().trim().split(' ').map { it.toInt() }.toSet(),
+            // tuning knobs for experiments (defaults = the app's; EVAL_LMW, EVAL_PFIRST, ... are read there too)
+            config = ConverterConfig.fromEnv(),
         ).also { c ->
             c.singleKanji = singleKanjiTable(File(assets, "single_kanji.tsv").readText())
-            // tuning knobs for experiments (defaults = the app's)
-            System.getenv("EVAL_LMW")?.let { c.lmWeight = it.toFloat() }
-            System.getenv("EVAL_UNK_NODE")?.let { c.unkNodeCost = it.toInt() }
-            System.getenv("EVAL_PFIRST")?.let { c.predictionsFirst = it == "1" }
-            System.getenv("EVAL_PHRASE")?.let { c.phrasePredictions = it == "1" }
-            System.getenv("EVAL_PUNCT")?.let { c.punctPredictions = it == "1" }
-            System.getenv("EVAL_CAP1")?.let { c.boostCap1 = it.toInt() }
-            System.getenv("EVAL_CAP2")?.let { c.boostCap2 = it.toInt() }
         }
 
         var simCost = 0; var simBase = 0
