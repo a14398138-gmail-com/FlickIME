@@ -786,4 +786,17 @@ class ConverterTest {
         val c = ConverterConfig.fromEnv { if (it == "EVAL_ZENZ_KATA_FIRST") "0" else null }
         assertEquals(ConverterConfig().copy(zenzKataFirst = false), c)
     }
+
+    @Test
+    fun looksBrokenLeavesOrdinaryWritingAlone() {
+        // stretched words, お / ご before katakana, proper nouns, model numbers: written that way on purpose
+        val ordinary = listOf(
+            "長ーい", "寒ーく", "遅ーっ", "すごーい！", "すげーカッコいい", "ちょーウケる", "やべーゲーム",
+            "おススメ", "おトク", "ごハン", "東京スカイツリー", "ディズニーランド", "スーパーで買った", "コーヒー",
+            "A4サイズ", "iPhone15プロ", "PS5ソフト", "第3回", "Windows11の",
+        )
+        for (s in ordinary) assertFalse(s, Converter.looksBroken(s))
+        // what it is there for: an unknown katakana word the n-gram cut into kana and kanji
+        for (s in listOf("素ーぱー", "もーニング", "ぷロンプト", "Ze2す", "今日は素ーぱーへ")) assertTrue(s, Converter.looksBroken(s))
+    }
 }

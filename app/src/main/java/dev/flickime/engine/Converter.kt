@@ -2608,11 +2608,17 @@ class Converter(
             if (order == null) words
             else words.withIndex().sortedBy { iv -> order[iv.value] ?: (1_000_000 + iv.index) }.map { it.value }
 
+        // Each shape leaves out what ordinary writing looks like (12/10: 長ーい, すげーカッコいい, おススメ and A4サイズ all
+        // matched before; on 6985 real commits the old shapes matched 4 times, these 2).
         private val BROKEN_SHAPES = listOf(
-            Regex("[一-鿿々]ー"), // a long mark after a kanji (素ーぱー)
-            Regex("[ぁ-ゖ]ー+[ァ-ヺ]"), // kana, long mark, katakana (もーニング)
-            Regex("^[ぁ-ゖ&&[^のにでがをとはもへやからよねな]][ァ-ヺ]"), // one kana, not a particle, then katakana (ぷロンプト)
-            Regex("[A-Za-z][0-9]+[[ぁ-ゖァ-ヺ]&&[^のにでがをとはもへやからよねな]]"), // letters, digits, kana, not a particle (Ze2す)
+            // a long mark after a kanji (素ーぱー), not a stretched word's ending (長ーい, 寒ーく, 遅ーっ)
+            Regex("[一-鿿々]ー(?![ーいくっぃ〜～！？!?、。]|$)"),
+            // one kana, long mark, katakana (もーニング), not a stretched word before a katakana one (すげーカッコいい)
+            Regex("(?:^|[^ぁ-ゖ])[ぁ-ゖ]ー+[ァ-ヺ]"),
+            // one kana, not a particle or お / ご, then katakana (ぷロンプト; not おススメ, ごハン)
+            Regex("^[ぁ-ゖ&&[^のにでがをとはもへやからよねなおご]][ァ-ヺ]"),
+            // letters, digits, hiragana, not a particle (Ze2す; not A4サイズ, PS5ソフト)
+            Regex("[A-Za-z][0-9]+[ぁ-ゖ&&[^のにでがをとはもへやからよねな]]"),
         )
 
         /** Does [surface] look like a reading the n-gram could not read (an unknown katakana word cut into pieces)? */
