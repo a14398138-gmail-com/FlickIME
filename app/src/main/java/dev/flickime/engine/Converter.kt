@@ -700,19 +700,6 @@ class Converter(
      * it), 1 = the best sentence's (only zenz decides).
      */
     var zenzKataCost = System.getenv("EVAL_ZENZ_KATA_COST")?.toInt() ?: 0
-    /**
-     * Round-5 experiments, off by default. [zenzKataShape]: which best sentences let the reading in katakana be
-     * scored: 1 = broken-looking ([looksBroken], 1.46), 2 = any with a kanji (Savant), 3 = every one.
-     * [zenzKataSeg] (DeepSeek): when the whole reading did not go first, the best sentence with a kanji segment written
-     * in katakana (a reading of 2+ hiragana), scored by zenz and put first when [zenzKataSegGap] nats better:
-     * 1 = the first such segment, 2 = the better of the first two.
-     * Measured after 1.49 (both logs, dev and test, zenz on, gap 0 and cost 0, i.e. the loosest): first places won /
-     * lost against shape 1: shape 2 +1 / -4, shape 3 +2 / -5, seg 1 +0 / -9, seg 2 +1 / -10; 5-13% slower. A larger gap
-     * or cost only lets the katakana ahead in fewer rows, so no setting reaches +4: both left off.
-     */
-    var zenzKataShape = System.getenv("EVAL_ZENZ_KATA_SHAPE")?.toInt() ?: 1
-    var zenzKataSeg = System.getenv("EVAL_KATA_SEG")?.toInt() ?: 0
-    var zenzKataSegGap = System.getenv("EVAL_KATA_SEG_GAP")?.toFloat() ?: 0f
 
     /** Weight of the n-gram score (per 1000) against zenz's log-likelihood (nats). */
     var zenzWeight = 0.15f
@@ -989,51 +976,15 @@ class Converter(
 
     /** [ranked] with the reading in katakana first, when [zenzKataFirst] lets it ahead of a broken-looking best. */
     private fun kataFirst(z: Zenz, reading: String, context: String, ranked: List<Sentence>): List<Sentence> {
-        if (!zenzKataFirst || ranked.isEmpty()) return ranked
-        val best = ranked.first().surface
-        val gate = when (zenzKataShape) {
-            2 -> best.any { isHan(it) }
-            3 -> true
-            else -> looksBroken(best)
-        }
-        if (!gate) return kataSegment(z, reading, context, ranked)
+        if (!zenzKataFirst || ranked.isEmpty() || !looksBroken(ranked.first().surface)) return ranked
         val kata = Kana.toKatakana(reading)
-        if (kata == reading || ranked.any { it.surface == kata }) return kataSegment(z, reading, context, ranked)
+        if (kata == reading || ranked.any { it.surface == kata }) return ranked
         val nll = z.score(reading, context, listOf(kata))?.firstOrNull() ?: return ranked
         val cost = if (zenzKataCost > 0) ranked.first().score else 0
         val total = cost * zenzWeight / 1000f + nll
-        if (!(total < ranked.first().zenz - zenzKataGap)) return kataSegment(z, reading, context, ranked)
+        if (!(total < ranked.first().zenz - zenzKataGap)) return ranked
         return listOf(Sentence(listOf(reading.length to kata), cost, total)) + ranked
     }
-
-    /** [zenzKataSeg]: the best sentence with a kanji segment written in katakana first, when zenz scores it better. */
-    private fun kataSegment(z: Zenz, reading: String, context: String, ranked: List<Sentence>): List<Sentence> {
-        if (zenzKataSeg <= 0 || ranked.isEmpty()) return ranked
-        val best = ranked.first()
-        val tries = ArrayList<Sentence>(2)
-        var off = 0
-        for ((i, seg) in best.segments.withIndex()) {
-            val (len, surf) = seg
-            if (off + len > reading.length) break
-            val r = reading.substring(off, off + len)
-            off += len
-            if (len < 2 || !surf.any { isHan(it) } || !r.all { it in 'ぁ'..'ゖ' || it == 'ー' }) continue
-            val segs = best.segments.toMutableList()
-            segs[i] = len to Kana.toKatakana(r)
-            val s = Sentence(segs, best.score)
-            if (ranked.none { it.surface == s.surface }) tries.add(s)
-            if (tries.size >= (if (zenzKataSeg >= 2) 2 else 1)) break
-        }
-        if (tries.isEmpty()) return ranked
-        val nll = z.score(reading, context, tries.map { it.surface }) ?: return ranked
-        val i = nll.indices.minByOrNull { nll[it] } ?: return ranked
-        val cost = if (zenzKataCost > 0) best.score else 0
-        val total = cost * zenzWeight / 1000f + nll[i]
-        if (!(total < best.zenz - zenzKataSegGap)) return ranked
-        return listOf(Sentence(tries[i].segments, cost, total)) + ranked
-    }
-
-    private fun isHan(c: Char) = Character.UnicodeScript.of(c.code) == Character.UnicodeScript.HAN
 
     /** [ascii] matches [surface] at [j], accepting half- or full-width ASCII, optionally ignoring ASCII case. */
     private fun matchesAsciiOrFw(surface: String, j: Int, ascii: String, ignoreCase: Boolean): Boolean {
