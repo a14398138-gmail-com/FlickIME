@@ -583,6 +583,14 @@ class ConverterTest {
     }
 
     @Test
+    fun theRoundFiveKatakanaExperimentsAreOffByDefault() {
+        // measured after 1.49 and left off: only broken-looking sentences let the katakana reading be scored
+        assertEquals(1, conv.zenzKataShape)
+        assertEquals(0, conv.zenzKataSeg)
+        assertTrue(conv.zenzKataFirst)
+    }
+
+    @Test
     fun theJoinedSentenceStandsAfterTheLeftCandidatesInTheSplitBar() {
         // what the log's joined_rank is: where the sentence ⏎ commits stands in the ◀ bar (1.47: after the left half's words)
         val sp = conv.liveSplit("きょうはくるまでいく", 6)
