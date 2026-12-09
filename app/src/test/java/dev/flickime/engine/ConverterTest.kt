@@ -587,13 +587,13 @@ class ConverterTest {
         val r = "きょうはくるまでいく"
         val s6 = conv.liveSplit(r, 6) // きょうはくる | までいく
         val s7 = conv.liveSplit(r, 7) // きょうはくるま | でいく
-        assertEquals(s6.leftSurface + s6.rightSurface, s6.candidates[0].surface)
-        assertEquals(r.length, s6.candidates[0].consumed)
-        assertEquals(Candidate.Kind.SENTENCE, s6.candidates[0].kind)
-        assertEquals(r.length, s6.candidates[0].segments!!.sumOf { it.first })
-        assertEquals(s6.candidates[0].surface, s6.candidates[0].segments!!.joinToString("") { it.second })
+        assertEquals(s6.leftSurface + s6.rightSurface, s6.joined!!.surface)
+        assertEquals(r.length, s6.joined!!.consumed)
+        assertEquals(Candidate.Kind.SENTENCE, s6.joined!!.kind)
+        assertEquals(r.length, s6.joined!!.segments!!.sumOf { it.first })
+        assertEquals(s6.joined!!.surface, s6.joined!!.segments!!.joinToString("") { it.second })
 
-        assertEquals(s7.leftSurface + s7.rightSurface, s7.candidates[0].surface)
+        assertEquals(s7.leftSurface + s7.rightSurface, s7.joined!!.surface)
         assertTrue(s6.leftSurface.endsWith("来る") || s6.leftSurface.endsWith("くる"))
         assertTrue(s6.rightSurface.startsWith("まで"))
         assertTrue(s7.leftSurface.endsWith("車"))
@@ -602,7 +602,8 @@ class ConverterTest {
         for (k in 1 until r.length) {
             val sp = conv.liveSplit(r, k)
             assertTrue(sp.candidates.isNotEmpty())
-            val head = sp.candidates[0]
+            val head = sp.joined!!
+            assertTrue(head in sp.candidates)
             assertEquals(sp.leftSurface + sp.rightSurface, head.surface)
             assertEquals(r.length, head.consumed)
             assertEquals(Candidate.Kind.SENTENCE, head.kind)
@@ -725,5 +726,46 @@ class ConverterTest {
         for (s in listOf("素ーぱー", "もーニング", "ぷロンプト", "Ze2すと")) assertTrue(s, Converter.looksBroken(s))
         // a particle before a katakana word, casual long marks and plain katakana are fine
         for (s in listOf("をクリック", "でメール", "すげー", "コーヒー", "カーネル", "A4の紙", "iPhone15が")) assertFalse(s, Converter.looksBroken(s))
+    }
+
+    @Test
+    fun partialCommitsAreScoredInTheSplitBarToo() {
+        val typed = "きょうはくるまでいく"
+        val split = conv.liveSplit(typed, 4)
+        // no zenz: the bar ◀ shows is liveSplit's (the joined sentence, then the left half's candidates)
+        assertEquals(split.candidates.map { it.surface to it.consumed }, ConvEval.shownSplit(conv, typed, 4, "").map { it.surface to it.consumed })
+        val want = split.candidates.indexOfFirst { it.consumed == 4 && it.surface == split.leftSurface } + 1
+        assertTrue(want in 1..ConvEval.visibleCount(split.candidates))
+        val s = ConvEval.Score("t", "dev")
+        ConvEval.score(s, conv, "1", "きょうは", "", listOf(split.leftSurface), typed)
+        assertEquals(1, s.part)
+        assertEquals(1, s.partSplit)
+        assertEquals(1, s.partAny)
+        assertTrue(s.detail.toString(), s.detail.contains("\tsplit=$want/"))
+    }
+
+    @Test
+    fun splitBarCanPutTheJoinedSentenceAfterTheLeftCandidates() {
+        val typed = "きょうはくるまでいく"
+        val keep = conv.splitJoinedAt
+        try {
+            conv.splitJoinedAt = 0
+            val before = conv.liveSplit(typed, 4)
+            assertEquals(typed.length, before.candidates.first().consumed)
+            assertEquals(before.candidates.first(), before.joined)
+            // the default: after the left half's candidates
+            conv.splitJoinedAt = 99
+            val last = conv.liveSplit(typed, 4)
+            val at = last.candidates.indexOf(last.joined)
+            assertTrue(at > 0 && last.candidates.subList(0, at).all { it.consumed == 4 })
+            assertEquals(before.joined, last.joined)
+            conv.splitJoinedAt = 1
+            val after = conv.liveSplit(typed, 4)
+            // the left half's lead first, the joined sentence second; the same candidates otherwise
+            assertEquals(4, after.candidates[0].consumed)
+            assertEquals(before.joined, after.candidates[1])
+            assertEquals(before.joined, after.joined)
+            assertEquals(before.candidates.map { it.surface to it.consumed }.toSet(), after.candidates.map { it.surface to it.consumed }.toSet())
+        } finally { conv.splitJoinedAt = keep }
     }
 }

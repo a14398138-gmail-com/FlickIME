@@ -2030,7 +2030,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
                 if (sl in 1 until r.length) {
                     val split = conv.liveSplit(r, sl, context = ctx)
                     val filtered = split.candidates.filter { it.kind != Candidate.Kind.SYMBOL || !isEmojiLike(it.surface) || drawable(it.surface) }
-                    liveCand = filtered.firstOrNull()
+                    liveCand = split.joined ?: filtered.firstOrNull()
                     splitLeft = split.leftSurface.length
                     val left = r.substring(0, sl)
                     val leftRanked = left.length < 2 || conv.zenzRanked(left, ctx)
@@ -2104,7 +2104,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
                         if (!leftNeeded && !rightNeeded) return@execute
                         val split2 = conv.liveSplit(r, sl, context = ctx)
                         val filtered2 = split2.candidates.filter { it.kind != Candidate.Kind.SYMBOL || !isEmojiLike(it.surface) || drawable(it.surface) }
-                        liveCand2 = filtered2.firstOrNull()
+                        liveCand2 = split2.joined ?: filtered2.firstOrNull()
                         splitLeft2 = split2.leftSurface.length
                         filtered2
                     } else {
@@ -2173,7 +2173,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         val conv = Engine.converter
         val ctx = if (privateField) "" else compositionContext
         val c = if (conv == null) null else runCatching {
-            if (sl in 1 until r.length) conv.liveSplit(r, sl, context = ctx).candidates.firstOrNull()
+            if (sl in 1 until r.length) conv.liveSplit(r, sl, context = ctx).let { it.joined ?: it.candidates.firstOrNull() }
             else Converter.pickLiveCandidate(conv.candidates(r, ctx), r.length)
         }.getOrNull()
         if (c != null) commit(c, rank = 0) else commitKana()

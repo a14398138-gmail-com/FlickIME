@@ -79,6 +79,8 @@ object ConvEval {
         var n = 0; var kana = 0; var top1 = 0; var vis = 0; var miss = 0; var rr = 0.0; var taps = 0; var barN = 0; var ms = 0L
         /** partial commits (only the first word of what was typed was committed): how many, how many in the bar */
         var part = 0; var partVis = 0
+        /** the same in the bar ◀ shows ([shownSplit]): in it, in either bar, only in it, and the ◀ presses those took */
+        var partSplit = 0; var partAny = 0; var partSplitOnly = 0; var partMoves = 0
         /** unsure marks ([Converter.unsureSpans]) on the first candidate of whole-reading conversions: how many were
          *  scored, marked, wrong, marked and wrong, and marked where the answer differs (loc) */
         var uN = 0; var uMarked = 0; var uWrong = 0; var uHit = 0; var uLoc = 0
@@ -95,11 +97,34 @@ object ConvEval {
         fun line() = "CONVEVAL set=$set split=$split all=$all one=${pa(kana + vis)} taps=${"%.2f".format(taps.toDouble() / maxOf(all, 1))} " +
             "| conv n=$n vis=${p(vis)} top1=${p(top1)} mrr=${"%.3f".format(rr / maxOf(n, 1))} miss=${p(miss)} barN=${"%.1f".format(barN.toDouble() / maxOf(n, 1))} " +
             "zenz=${if (System.getenv("ZENZ_LIB").isNullOrEmpty()) "off" else "on"} ms/item=${ms / maxOf(n, 1)}" +
-            (if (part > 0) " | part n=$part vis=${"%.1f".format(100.0 * partVis / part)}%" else "") +
+            (if (part > 0) " | part n=$part vis=${"%.1f".format(100.0 * partVis / part)}%" +
+                (if (splitBar) " split=${"%.1f".format(100.0 * partSplit / part)}% any=${"%.1f".format(100.0 * partAny / part)}%" +
+                    " moves=${"%.1f".format(partMoves.toDouble() / maxOf(partSplitOnly, 1))}" else "") else "") +
             (if (uN > 0) " | unsure n=$uN marked=${q(uMarked, uN)} prec=${q(uHit, uMarked)} rec=${q(uHit, uWrong)} loc=${q(uLoc, uHit)}" else "")
         private fun q(a: Int, b: Int) = "%.1f%%".format(100.0 * a / maxOf(b, 1))
         private fun p(a: Int) = "%.1f%%".format(100.0 * a / maxOf(n, 1))
         private fun pa(a: Int) = "%.1f%%".format(100.0 * a / maxOf(all, 1))
+    }
+
+    /**
+     * Partial commits are also scored in the bar ◀ shows (0 = off): on the phone the first word is usually committed
+     * after ◀ has moved the boundary to its end, and that bar is not the one [typed] shows.
+     */
+    val splitBar = (System.getenv("EVAL_SPLIT_BAR") ?: "1") != "0"
+
+    /**
+     * The bar of live conversion once ◀ has moved the boundary of [typed] to [k] and zenz has ranked both halves
+     * (FlickIMEService: liveSplit, then zenz on the left, then on the right in the context of the left's lead):
+     * the joined sentence first, then the left half's candidates.
+     */
+    fun shownSplit(conv: Converter, typed: String, k: Int, ctx: String): List<Candidate> {
+        val left = typed.substring(0, k)
+        if (conv.zenz != null && left.length >= 2 && !conv.zenzRanked(left, ctx) && conv.shouldRunLiveZenz(left, ctx)) conv.zenzRerank(left, ctx)
+        val leftSurface = Converter.pickLiveCandidate(conv.candidates(left, ctx), left.length)?.surface ?: left
+        val right = typed.substring(k)
+        val rightCtx = (ctx + leftSurface).takeLast(40)
+        if (conv.zenz != null && right.length >= 2 && !conv.zenzRanked(right, rightCtx) && conv.shouldRunLiveZenz(right, rightCtx)) conv.zenzRerank(right, rightCtx)
+        return conv.liveSplit(typed, k, context = ctx).candidates
     }
 
     /** What the bar shows after the whole reading is typed (the app's refresh(): zenz first, then candidates). */
@@ -121,7 +146,22 @@ object ConvEval {
         s.ms += (System.nanoTime() - t0) / 1_000_000
         val idx = cands.indexOfFirst { it.consumed == reading.length && it.surface in answers }
         val bar = visibleCount(cands)
-        if (partial) { s.part++; if (idx in 0 until bar) s.partVis++ }
+        var splitNote = ""
+        if (partial) {
+            s.part++
+            val inBar = idx in 0 until bar
+            if (inBar) s.partVis++
+            if (splitBar) {
+                val sc = shownSplit(conv, typed, reading.length, ctx)
+                val si = sc.indexOfFirst { it.consumed == reading.length && it.surface in answers }
+                val sb = visibleCount(sc)
+                val inSplit = si in 0 until sb
+                if (inSplit) s.partSplit++
+                if (inBar || inSplit) s.partAny++
+                if (inSplit && !inBar) { s.partSplitOnly++; s.partMoves += typed.length - reading.length }
+                splitNote = "\tsplit=${if (si < 0) "-" else (si + 1).toString()}/$sb"
+            }
+        }
         s.n++; s.barN += bar
         when {
             idx < 0 -> { s.miss++; s.taps += 3 + answers.first().length }
@@ -152,7 +192,7 @@ object ConvEval {
         }
         s.detail.append("$id\t${if (partial) "$reading<$typed" else reading}\t${answers.first()}\trank=${if (idx < 0) "-" else (idx + 1).toString()}\tbar=$bar\t" +
             cands.take(8).joinToString(" | ") { "${it.surface}[${it.source ?: "-"}]" } +
-            (if (!spans.isNullOrEmpty()) "\tunsure=" + spans.joinToString(",") { "${it.first}-${it.last}" } else "") + "\n")
+            (if (!spans.isNullOrEmpty()) "\tunsure=" + spans.joinToString(",") { "${it.first}-${it.last}" } else "") + splitNote + "\n")
         return cands
     }
 

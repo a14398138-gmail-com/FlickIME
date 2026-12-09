@@ -2671,7 +2671,18 @@ class Converter(
     }
 
     /** Result of splitting [reading] at a forced cursor boundary during live conversion. */
-    data class LiveSplit(val leftSurface: String, val rightSurface: String, val candidates: List<Candidate>)
+    data class LiveSplit(val leftSurface: String, val rightSurface: String, val candidates: List<Candidate>, val joined: Candidate? = null)
+
+    /**
+     * Where the joined sentence goes in [liveSplit]'s bar: after this many of the left half's candidates (0 = first,
+     * the default 99 = after all of them, before the kana).
+     * The live display and Enter take it from [LiveSplit.joined] wherever it is.
+     * Partial commits scored in this bar (ConvEval `split=`; 12/04 dev / test, 12/08 dev / test, zenz on): first
+     * 81.5 / 69.2 / 78.4 / 75.5%; after 1: 81.5 / 80.8 / 81.1 / 79.2%; after 2: 85.2 / 80.8 / 81.1 / 81.1%; after all
+     * (99): 88.9 / 84.6 / 83.8 / 92.5% (17 more rows, none lost). The cost, the joined sentence leaving the bar for
+     * whoever taps it rather than pressing Enter, is not in the old logs (1.45's `bar=split` will show it).
+     */
+    var splitJoinedAt = System.getenv("EVAL_SPLIT_JOINED_AT")?.toInt() ?: 99
 
     /**
      * Converts [reading] split at [splitAt] into two independently converted halves (`[0..k]` + `[k..n]`)
@@ -2694,15 +2705,17 @@ class Converter(
         val rightSegs = rightLead?.segments ?: listOf((n - k) to rightSurface)
         val out = LinkedHashMap<Pair<String, Int>, Candidate>()
         fun add(c: Candidate, maxSize: Int = limit) { if (out.size < maxSize) out.putIfAbsent(c.surface to c.consumed, c) }
-        add(Candidate(leftSurface + rightSurface, n, Candidate.Kind.SENTENCE, leftSegs + rightSegs))
+        val joined = Candidate(leftSurface + rightSurface, n, Candidate.Kind.SENTENCE, leftSegs + rightSegs)
         val leftCap = (limit - 3).coerceAtLeast(1)
-        for (c in leftCands) {
-            if (c.consumed == k && c.kind != Candidate.Kind.PREDICTION && c.fullReading == null) add(c, leftCap)
-        }
+        val lefts = leftCands.filter { it.consumed == k && it.kind != Candidate.Kind.PREDICTION && it.fullReading == null }
+        val at = splitJoinedAt.coerceIn(0, lefts.size)
+        for (c in lefts.subList(0, at)) add(c, leftCap)
+        add(joined)
+        for (c in lefts.subList(at, lefts.size)) add(c, leftCap)
         add(Candidate(left, k, Candidate.Kind.KANA))
         add(Candidate(Kana.toKatakana(left), k, Candidate.Kind.KANA))
         add(Candidate(reading, n, Candidate.Kind.KANA))
-        return LiveSplit(leftSurface, rightSurface, out.values.toList())
+        return LiveSplit(leftSurface, rightSurface, out.values.toList(), out[joined.surface to n] ?: joined)
     }
 
     /**
