@@ -1,0 +1,48 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  unit-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      # the dictionary and the zenz model in app/src/main/assets are plain git files (no LFS)
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      # SDK platform 35 and its build tools; unit tests do not build the native (llama.cpp) part, so no NDK
+      - uses: android-actions/setup-android@v3
+
+      # caches the Gradle distribution and dependencies between runs
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Unit tests
+        # ZenzTest runs the real zenz JNI bridge on a host build and needs ZENZ_LIB (the host library) and
+        # ZENZ_MODEL (a GGUF). Neither is set here, so its tests are skipped (assumptions), not failed.
+        # Tests that read the author's private eval data (eval/, out/: never in git) skip the same way.
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon testDebugUnitTest
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: unit-test-results
+          path: app/build/test-results/testDebugUnitTest/
+          if-no-files-found: ignore
