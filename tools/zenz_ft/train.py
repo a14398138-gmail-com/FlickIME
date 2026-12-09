@@ -2,7 +2,8 @@
 # Settings → 「zenzモデルを読み込む」. The data and the model are personal: never commit them.
 # usage: python3 tools/zenz_ft/train.py TRAIN_TSV OUT.gguf [epochs=1] [lr=3e-5]
 #   TRAIN_TSV lines: surface \t reading (hiragana or katakana) [\t left context]
-#   ZENZ_BASE: model to start from (default app/src/main/assets/zenz.gguf)
+#   ZENZ_BASE: model to start from (default app/src/main/assets/zenz.gguf; models with tied embeddings work too)
+#   ZENZ_FT_THREADS: torch threads (default 2)
 # needs: pip install torch gguf tokenizers   (1 epoch of ~6800 posts ≈ 10 min on 2 cores)
 # Measured (author's posts, 674 held out): top-1 79.8% -> 81.2%, AJIMEE 87.5% -> 86.0%.
 import sys, random, time, math, torch, torch.nn.functional as F
@@ -12,7 +13,7 @@ from gpt2 import *; from tok import load_tok
 M = os.environ.get('ZENZ_BASE', os.path.join(os.path.dirname(os.path.abspath(__file__)), '../../app/src/main/assets/zenz.gguf'))
 train, out = sys.argv[1], sys.argv[2]
 epochs = float(sys.argv[3]) if len(sys.argv) > 3 else 1; lr = float(sys.argv[4]) if len(sys.argv) > 4 else 3e-5
-torch.manual_seed(0); random.seed(0); torch.set_num_threads(2)
+torch.manual_seed(0); random.seed(0); torch.set_num_threads(int(os.environ.get('ZENZ_FT_THREADS', '2')))
 tok = load_tok(M); r, ts = load_tensors(M); m = GPT2(ts)
 def kata(s): return ''.join(chr(ord(c) + 0x60) if 'ぁ' <= c <= 'ゖ' else c for c in s)
 def unesc(s): return s.replace('\\t', '\t').replace('\\n', '\n').replace('\\\\', '\\')

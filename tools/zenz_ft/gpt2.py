@@ -39,10 +39,13 @@ class GPT2(nn.Module):
             for mod, nm in ((b.ln1, 'attn_norm'), (b.qkv, 'attn_qkv'), (b.proj, 'attn_output'), (b.ln2, 'ffn_norm'), (b.up, 'ffn_up'), (b.down, 'ffn_down')):
                 put(mod.weight, f'blk.{i}.{nm}.weight'); put(mod.bias, f'blk.{i}.{nm}.bias')
         put(s.lnf.weight, 'output_norm.weight'); put(s.lnf.bias, 'output_norm.bias')
-        put(s.head.weight, 'output.weight')
+        # zenz keeps the output layer as its own tensor; models with tied embeddings (sweet-zenz, genmai) have none:
+        # share the embedding then, so it stays tied while training and is saved once
+        if 'output.weight' in ts: put(s.head.weight, 'output.weight')
+        else: s.head.weight = s.wte.weight
     def forward(s, idx):
         T = idx.shape[1]
-        x = s.wte(idx) + s.wpe(torch.arange(T))
+        x = s.wte(idx) + s.wpe(torch.arange(T, device=idx.device))
         for b in s.blocks: x = b(x)
         return s.head(s.lnf(x))
 
