@@ -28,6 +28,7 @@ import dev.flickime.engine.CorrectionTracker
 import dev.flickime.engine.Dictionary
 import dev.flickime.engine.GlideDecoder
 import dev.flickime.engine.LanguageModel
+import dev.flickime.engine.LogIds
 import dev.flickime.engine.Romaji
 import dev.flickime.engine.UserHistory
 import dev.flickime.engine.Kana
@@ -965,9 +966,13 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         main.postDelayed(hideNotice, if (action != null) 6000 else 2500)
     }
 
-    /** A log line, unless the field is private or logging is off. */
-    private fun logEvent(ev: JSONObject) {
+    /** Ids that tie the log's lines together: each commit's `id`, and the composition (`comp`) a line belongs to. */
+    private val logIds by lazy { LogIds(Prefs.logSeq(this)) { Prefs.setLogSeq(this, it) } }
+
+    /** A log line, unless the field is private or logging is off; [inComposition]: it carries the composition's id. */
+    private fun logEvent(ev: JSONObject, inComposition: Boolean = false) {
         if (privateField || !Prefs.loggingEnabled(this)) return
+        if (inComposition) ev.put("comp", logIds.composition)
         ev.put("version", BuildConfig.VERSION_NAME).put("app", currentInputEditorInfo?.packageName ?: "")
         io.execute { log.append(ev) }
     }
@@ -1040,7 +1045,8 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
     override fun onKeyTouch(dx: Float, dy: Float, dir: Int) {
         pendingTouch = "${Math.round(dx * 100)},${Math.round(dy * 100)},$dir"
     }
-    private fun clearTouches() { touchLog.setLength(0); touchKeys = 0 }
+    /** The composition is over (committed whole, dropped or reset): its touches and its log id go. */
+    private fun clearTouches() { touchLog.setLength(0); touchKeys = 0; logIds.endComposition() }
 
     private var bsBefore: String? = null
     private var bsDeleted = StringBuilder()
@@ -1058,7 +1064,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
             .put("deleted", bsDeleted.toString())
             .put("count", bsCount)
             .put("cleared", after.isEmpty())
-            .apply { if (touchLog.isNotEmpty()) put("touches", touchLog.toString().trimEnd()) })
+            .apply { if (touchLog.isNotEmpty()) put("touches", touchLog.toString().trimEnd()) }, inComposition = true)
         bsBefore = null; bsDeleted.setLength(0); bsCount = 0
     }
 
@@ -1074,7 +1080,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
             .put("kind", c.kind.name)
             .put("source", c.source?.name ?: JSONObject.NULL)
             .put("rank", candidates.indexOfFirst { it === c })
-            .put("result", result))
+            .put("result", result), inComposition = this.reading.isNotEmpty())
     }
 
     private fun removeCandidate(c: Candidate) {
@@ -2219,9 +2225,14 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
             entry = learner.learn(c, consumedReading, rank, candidates, ts)
             if (Prefs.loggingEnabled(this)) {
                 val top = candidates.firstOrNull { it.consumed == c.consumed }?.surface
+                val id = logIds.next()
+                entry.logId = id
                 val ev = JSONObject()
                     .put("type", "commit")
                     .put("ts", ts)
+                    // ties this line to the corrections / retypes of it (ref_id) and to the rest of its composition
+                    .put("id", id)
+                    .put("comp", logIds.composition)
                     .put("version", BuildConfig.VERSION_NAME)
                     // which ranking produced the list this was picked from: zenz / ngram (3-gram only) / fallback
                     .put("engine", if (rank < 0) "none" else candidatesEngine)
@@ -2232,6 +2243,8 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
                     .put("rank", rank)
                     .put("top", top ?: JSONObject.NULL)
                     .put("full_reading", full)
+                    // how much of full_reading the candidate covered (a prediction covers the typed part)
+                    .put("consumed", c.consumed)
                     .put("context_before", before)
                 if (beforeLong.length > before.length) ev.put("context_long", beforeLong)
                 if (touchLog.isNotEmpty()) ev.put("touches", touchLog.toString().trimEnd())

@@ -101,6 +101,7 @@ class CommitLearner(private val host: Host) {
                 .put("type", "correction")
                 .put("ts", System.currentTimeMillis())
                 .put("ref", c.ts)
+                .apply { if (c.logId > 0) put("ref_id", c.logId) }
                 .put("committed", c.text)
                 .put("deleted", c.text.takeLast(c.deleted))
                 .put("deleted_before", deletedBefore)
@@ -115,6 +116,7 @@ class CommitLearner(private val host: Host) {
                 .put("type", "retype")
                 .put("ts", System.currentTimeMillis())
                 .put("ref", old.ts)
+                .apply { if (old.logId > 0) put("ref_id", old.logId); if (by.logId > 0) put("by_id", by.logId) }
                 .put("committed", old.text)
                 .put("reading", old.reading)
                 .put("retyped", by.text)

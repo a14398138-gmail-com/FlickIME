@@ -28,6 +28,8 @@ class CorrectionTracker(private val sink: Sink) {
     class Commit(val reading: String, val text: String, val undo: UserHistory.Undo, val ts: Long) {
         /** A word the commit added to the user dictionary (a compound built from parts). */
         var dictWord: Pair<String, String>? = null
+        /** The `id` of its commit line in the log (0: not logged). */
+        var logId = 0L
         var reverted = false
             private set
         /** Chars of [text] deleted from its end by ⌫. */

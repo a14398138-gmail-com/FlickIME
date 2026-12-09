@@ -104,6 +104,9 @@ object Prefs {
     }
     fun loggingEnabled(c: Context) = p(c).getBoolean("logging", true)
     fun setLoggingEnabled(c: Context, v: Boolean) = p(c).edit().putBoolean("logging", v).apply()
+    /** The last id handed to a log line ([dev.flickime.engine.LogIds]). */
+    fun logSeq(c: Context) = p(c).getLong("log_seq", 0L)
+    fun setLogSeq(c: Context, v: Long) = p(c).edit().putLong("log_seq", v).apply()
     // floating is remembered per orientation: landscape floats by default, portrait docks
     private fun land(c: Context) =
         c.resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE

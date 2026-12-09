@@ -6,13 +6,24 @@
 - FlickIME は作者 1 人（POCO F7）だけが使う、Android 用の日本語フリック IME。
 - 依頼ごとに次の流れで進めている:
   1. 変更する
-  2. `app/build.gradle.kts` の versionCode / versionName を 1 つ上げる（いまは 1.47）
+  2. `app/build.gradle.kts` の versionCode / versionName を 1 つ上げる（いまは 1.48）
   3. `./gradlew -q testDebugUnitTest assembleDebug` でテストとビルドを通す
   4. コミットして main に push する
   5. APK を作者に渡す
 - 会話は日本語でする。結論から書き、平易な言葉で説明する。
 - コミットメッセージは英語で書き、末尾に作業したモデルの Co-Authored-By 行を付ける。
 - `eval/`、`out/`、作者のログ（*.jsonl / *.txt）、ツイートで学習したモデルは、作者の私的なデータ。コミットにも返答にも書き写さない。
+
+## 1.48 = ログの行を確定 ID・変換 ID で結び付ける（12/09）
+- 1.45 で残した「確定の ID」「`consumed`」を足した（4 回戦で 3 つが一致した「先にやること」）。
+  - 確定の行: `id`（その確定の ID。端末で一意。カウンターは `Prefs.logSeq` に保存して再起動をまたぐ）、`comp`（その変換の ID。部分確定で分かれた確定は同じ値）、`consumed`（候補が覆った読みの長さ。予測では打った部分）。
+  - 消した確定の行（`correction`）と打ち直しの行（`retype`）: 今までの `ref`（確定の時刻）に加えて、`ref_id`（その確定の `id`）。`retype` は打ち直した確定の `by_id` も。
+  - 変換前に消して打ち直した行（`compose_delete`）と、候補をゴミ箱に入れた行（`remove`、変換中のとき）: `comp`。続く確定と同じ値になる。
+  - ID は `engine.LogIds` が配る。変換の ID は、変換が終わる（全部確定・やめる・リセット）ときに `clearTouches()` で捨てる。
+  - パスワード欄など（`privateField`）とログを切っているときは、ID も出さない（数も進めない）。
+- 「zenz が並べ替える前に押したか」は、確定の行の `engine`（`zenz` / `ngram`）で今も分かるので、足していない。
+- 古いログ（〜1.47）にはない。新しいログで、部分確定の流れ（`comp` が同じ確定の並び）、変換前の打ち直しと確定の結び付き、消された確定の `bar` / `rank` を数える。
+- テスト 141 件（131 通過、10 件は zenz のホスト用で飛ばす）。
 
 ## 1.47 = 部分確定は ◀ のバーで測る・◀ のバーでつないだ文を左の候補の後ろに（12/09）
 - **レビュー 4 回戦**（Savant / DeepSeek / Muse Ember 1.1。Muse は OpenCode の無料版 `opencode/muse-ember-1.1-free` で、今回が初参加）。1.46 で作り直した伏せ字の失敗例（`out/failset_masked_146.tsv`）と 1〜3 回戦を渡した。結果は `out/review4_*_1209.md`（コミットしない）。DeepSeek は自分を Muse だと取り違えて書いたが、中身は使えた。
