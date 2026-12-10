@@ -6,13 +6,54 @@
 - FlickIME は作者 1 人（POCO F7）だけが使う、Android 用の日本語フリック IME。
 - 依頼ごとに次の流れで進めている:
   1. 変更する
-  2. `app/build.gradle.kts` の versionCode / versionName を 1 つ上げる（いまは 1.49）
+  2. `app/build.gradle.kts` の versionCode / versionName を 1 つ上げる（いまは 1.50）
   3. `./gradlew -q testDebugUnitTest assembleDebug` でテストとビルドを通す
   4. コミットして main に push する
   5. APK を作者に渡す
 - 会話は日本語でする。結論から書き、平易な言葉で説明する。
 - コミットメッセージは英語で書き、末尾に作業したモデルの Co-Authored-By 行を付ける。
 - `eval/`、`out/`、作者のログ（*.jsonl / *.txt）、ツイートで学習したモデルは、作者の私的なデータ。コミットにも返答にも書き写さない。
+
+## 1.50 = 監査の 4 件: カタカナ実験の削除・ConverterConfig・looksBroken の誤反応・CI（12/10）
+- 5 回戦のカタカナ実験の残りを消した（`5f32b85`）。
+- 変換の調整を `engine/ConverterConfig.kt`（data class。既定値 = アプリの値）にまとめた（`d185b82`）。
+  - 作り方: `Converter(..., config = ConverterConfig())`。途中で変えるときは `conv.config = conv.config.copy(...)` とする。`lmWeight` か `zenzSlipFixes` が変わると、キャッシュを消す。
+  - 評価の `EVAL_*` を読むのは `ConverterConfig.fromEnv()` だけで、Converter は環境変数を読まない。
+  - `splitJoinedAt` の 99 は `JOINED_AFTER_LEFT` という名前にした。
+  - 変換の結果がバイト単位で変わらないことを、8 セットで確かめた。
+- `looksBroken` の形を絞った（`a2dfb5c`）。
+  - 次の普通の書き方では反応しない: 伸ばし（「長ーい」「すげーカッコいい」）、お・ご + カタカナ（「おススメ」）、型番（「A4サイズ」「iPhone15プロ」）。
+  - 実際の確定 6985 件で反応した数は 4 → 2。
+  - 12/04・12/08 の dev・test と 12/09 では、出力が 1.49 とバイト単位で同じ。
+  - テストは `ConverterTest.looksBrokenLeavesOrdinaryWritingAlone`（普通の書き方 19 例、崩れた形 5 例）。
+- `.github/workflows/ci.yml`（`a7edbd4`）: main への push と PR で、ユニットテストを回す。ZenzTest と私的データを読むテストは飛ばしになる。
+- ユニットテスト: 144 件で失敗 0（134 件通過、10 件は ZenzTest の飛ばし）。
+
+## zenz の別モデルとツイートでの追加学習（12/10、採用なし）
+- 測り方: Colab（T4、ハイ RAM）で ConvEval を回した。
+  - 道具: `tools/zenz_ft/colab_eval.ipynb` と `pack_evalkit.sh`。評価キットには作者のログが入るので、作者のドライブ `FlickIME-ft/evalkit` にだけ置く。
+  - zenz を GPU に載せると 1 件 80〜130 ms で、10 モデル × 7 セットが 14 分で終わる。
+  - GPU と CPU の差は、電話のモデルで 1〜2 行。
+- 学習: `tools/zenz_ft/colab_train.ipynb`（中身は `train.py` と同じ）。データは 6693 件、学習率 3e-5、16 件ずつ。出力側だけに損失をかける。
+- 結果: 1 番目の正解の数を、電話のモデル（`zenz-tweets.gguf`）との差で示す。12/04・12/08 の dev・test と 12/09 の 5 つの合計。
+
+  | モデル | 合計の差 | AJIMEE の top1 | casual の top1 |
+  |---|---|---|---|
+  | 電話のモデル | 0 | 85.9 | 93.5 |
+  | 同梱の zenz | -90 | 86.4 | 93.5 |
+  | 同梱の zenz + ツイート 1 エポック（電話のモデルの再現） | -51 | 83.3 | 93.5 |
+  | sweet-zenz-v1.2-small | -81 | 87.4 | 100 |
+  | sweet + ツイート 1 / 2 / 3 エポック | -78 / -66 / -68 | 85.9 / 86.9 / 85.9 | 100 / 100 / 97.8 |
+  | genmai-90M + ツイート 1 / 2 / 3 エポック | -93 / -101 / -111 | 85.4 / 85.4 / 83.3 | 93.5 |
+
+- 読み取り:
+  - 電話のモデルを超えるものは無い。
+  - 同じ学習のしかたでも、再現版は電話のモデルに届かない（-51）。差の大半は学習のさせ方（データ・エポック数・学習率）にある。
+  - 出発点で比べると、同梱の zenz がいちばん伸びる（-90 → -51）。sweet はあまり伸びず（-81 → -66）、genmai はエポックを重ねるほど落ちる。
+  - 学習すると AJIMEE は 0〜6 行下がる。
+- それより前に手元（CPU）で、学習なしの genmai-90M・daifuku-prototype-v1・sweet-zenz-v1.2-small を測った。どれも電話のモデルに届かなかった。
+- PC で zenz を使う評価は、`ZENZ_THREADS=2` でも 3 と同じ速さで、CPU の使用は約 3 割少ない。結果は変わらない。
+- OpenCode の 3 モデルの日本語力も調べた。12/09 のログの読みだけを渡して変換させ、表記の揺れ（一人 / 1人 など）は無視して手で判定した。判定は `out/jptest/`（コミットしない）にある。
 
 ## 12/09 のログ = 1.42〜1.49 を、どの調整にも使っていないデータで確かめた（12/09）
 - `out/eval_1209/`（コミットしない）: 12/08 のログに 12/09 のログ（12/08 21:19〜12/09 23:26、確定 287 件。電話は 1.40・1.41 で、1.45 以降の欄は無い）をつないで `build_predict_eval.py` にかけ、12/09 の分だけを `test`、それより前を `warm`（学習だけ）にした。採点されるのは変換 230 件・部分確定 12 件。
