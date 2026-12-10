@@ -2216,6 +2216,16 @@ class Converter(
      * consumes nothing of the (empty) reading.
      */
     fun nextWords(context: String, limit: Int = nextWordLimit): List<Candidate> {
+        val learned = learnedNextWords(context, limit)
+        // right after a post's link on X: its quote posts page comes first, learned or not
+        val url = urlNextWord(context) ?: return learned
+        return (listOf(nextWordCandidate(url, url)) + learned.filter { it.surface != url }).take(limit)
+    }
+
+    private fun nextWordCandidate(r: String, s: String) =
+        Candidate(s, 0, Candidate.Kind.PREDICTION, fullReading = r).also { it.source = Candidate.Source.NEXT_WORD }
+
+    private fun learnedNextWords(context: String, limit: Int): List<Candidate> {
         if (!nextWordPredictions || context.isEmpty()) return emptyList()
         var w1: String? = null
         for (k in minOf(context.length, 20) downTo 1) {
@@ -2229,7 +2239,7 @@ class Converter(
             // one key press saves nothing over the tap
             if (Kana.keyStates(r).size < 2 || out.any { it.surface == s }) continue
             if (history.isBlocked(r, s) || notNextWord(r, s)) continue
-            out.add(Candidate(s, 0, Candidate.Kind.PREDICTION, fullReading = r).also { it.source = Candidate.Source.NEXT_WORD })
+            out.add(nextWordCandidate(r, s))
         }
         return out
     }
@@ -2581,6 +2591,20 @@ class Converter(
     }
 
     companion object {
+        /** A link to X / Twitter that ends the text ([urlNextWord]). */
+        private val X_LINK = Regex("""https?://(?:mobile\.|www\.)?(?:x\.com|twitter\.com)/\S+\z""")
+        private val QUOTES_PAGE = Regex("""/quotes/?\z""")
+
+        /**
+         * What follows a link to X / Twitter at the end of [context]: `/quotes` (its page of quote posts; `quotes` after
+         * a trailing `/`), or null when the text does not end with such a link or it already is that page.
+         */
+        fun urlNextWord(context: String): String? {
+            val url = X_LINK.find(context)?.value ?: return null
+            if (QUOTES_PAGE.containsMatchIn(url)) return null
+            return if (url.endsWith('/')) "quotes" else "/quotes"
+        }
+
         /**
          * Where the ゛ presses that did nothing ([missedMaAt]) are after [delta] kana were typed (or taken away) at
          * [at]: the ま / わ that hit ゛ goes before whatever is typed right after it, so only the points past [at] move.

@@ -6,10 +6,10 @@
 - Read [AGENTS.md](AGENTS.md) and [docs/HANDOFF.md](docs/HANDOFF.md) first for project architecture, conventions, evaluation scripts, and release history.
 - If `CLAUDE.local.md` exists in the repo root (gitignored), read it for this machine's Windows paths, keystore details, and APK delivery steps.
 
-## Current State (`main` @ v1.50)
+## Current State (`main` @ v1.51)
 - Single-user Android Japanese flick IME (target device: POCO F7).
 - Pure Kotlin conversion/glide engine lives under `app/src/main/java/dev/flickime/engine/`; UI/IME service lives under `app/src/main/java/dev/flickime/`.
-- Unit tests (`testDebugUnitTest`): 144 tests (134 passed, 10 host-gated `ZenzTest` skips when `ZENZ_LIB` / `ZENZ_MODEL` are unset, 0 failures).
+- Unit tests (`testDebugUnitTest`): 146 tests (136 passed, 10 host-gated `ZenzTest` skips when `ZENZ_LIB` / `ZENZ_MODEL` are unset, 0 failures).
 - v1.37 added next-word (zero query) predictions after a commit: `UserHistory` `nexts` table (separate from conversion `pairs`), `Converter.nextWords`, `PredEval` zero-query taps (`zq=`). v1.38 offers particles / auxiliaries as next words too (`nextWordFilter = 0`; setting `next_word_particles` switches back to 1).
 - v1.39 repairs a kana typed on a neighbouring key (same flick, `KeySlips`) and わ ⇄ ゛ slips, and lets zenz judge slip repairs with the reading as it was meant (`Converter.zenzSlipShow = -1` second place, `zenzSlipFirst = 3` first place; narrow n-gram repairs stay as before). Measure with `tools/predeval/slip.sh` (`SLIP_KINDS`, `SLIP_DUMP`).
 - v1.40 lets zenz choose among the best 3 slip repairs (`Converter.zenzSlipCandidates`) and also repairs another flick of the same key (`flickSlipPenalty = 2000`, zenz verdict only). The last committed word as the n-gram's left context (`Converter.leftWord`, `leftContext`) is wired up but off: no gain with zenz. `SLIP_DUMP` lines carry each repair's kind for offline sweeps. It also fixes the missed-゛ position shifting past text typed after it (`Converter.missedAfterEdit`) and clears the slip-repair caches when the history changes.
@@ -25,13 +25,16 @@
 - After v1.49: the round-5 katakana ideas were measured and rejected, and their knobs removed (whole reading when the best has a kanji / always, kanji segments only): first places +1/-4, +2/-5, +0/-9, +1/-10 over 12/04 and 12/08, dev and test, at the loosest setting, so no gap reaches +4; the untouched 12/09 log agrees (HANDOFF "1.49 のあと"; `be63ef1` has the code).
 - v1.50 (audit): the tuning lives in an immutable `engine/ConverterConfig` (defaults = the app; `Converter(..., config = ...)`, change with `conv.config = conv.config.copy(...)`; `EVAL_*` are read only by `ConverterConfig.fromEnv()`; `JOINED_AFTER_LEFT` replaces 99). `looksBroken` no longer fires on stretched words, お/ご + katakana or model numbers (real commits matched 4 → 2; outputs byte-identical on 12/04, 12/08 and 12/09). `.github/workflows/ci.yml` runs the unit tests on push / PR.
 - zenz models (12/10, none adopted): on Colab (`tools/zenz_ft/colab_eval.ipynb`, kit from `pack_evalkit.sh` on the author's Drive only) the phone model `zenz-tweets.gguf` beats the bundled zenz, sweet-zenz-v1.2-small, genmai-90M and daifuku, also after fine-tuning them on the tweets (`colab_train.ipynb`). The phone model was trained by `train.py` on the backup's `ime_corpus_cleaned (1).csv` (6781 examples, no context, 1 epoch); rebuilding it that way gives the same rank on 4455 of 4470 rows, adding the other CSV version hurts, and sweet trained the same way stays well behind (HANDOFF "zenz の別モデル").
+- Eval data (12/10): `build_predict_eval.py` no longer scores a commit the user then deleted part of (less than half): split `edited`, learned but not scored (it favoured whatever wrote it at the time). 12/04, 12/08 and 12/09 are rebuilt (old files `pre1210_*`); numbers from before 12/10 are on the old data.
+- 12/10 OpenCode loop, 10 workers in parallel (Muse Ember 1.1 / SubQ Savant 1.4, worktrees `C:\fw\NN`, 12/08 warm + dev only): none adopted. Re-measured with zenz on the splits they never saw (12/08 test, 12/09, 12/04), every patch moved 0-1 rows (HANDOFF "10 並列"). OpenCode's shell on Windows is PowerShell 5.1: give it Git Bash commands as `& 'C:\Program Files\Git\bin\bash.exe' -c '...'`.
+- v1.51: URL fields no longer switch to the English layout; right after a link to a post on X / Twitter the empty bar offers `/quotes` first (`Converter.urlNextWord`, also after a paste, when the field opens and when the cursor lands there; English mode and a fresh clip do not block it).
 - **Romaji keyboard (`Prefs.romajiInput` / `Layouts.romaji`) is frozen** per user request (keep off by default; do not extend unless asked).
 
 ## Core Workflow & Rules
 - Reply concisely in Japanese; lead with conclusions and use plain explanations.
 - Standard delivery workflow per feature/fix:
   1. Implement change and add unit tests under `app/src/test/java/dev/flickime/`.
-  2. Bump `versionCode` and `versionName` in `app/build.gradle.kts` (currently `150` / `"1.50"`).
+  2. Bump `versionCode` and `versionName` in `app/build.gradle.kts` (currently `151` / `"1.51"`).
   3. Run unit tests + debug APK build (`testDebugUnitTest assembleDebug`).
   4. Sign APK with the shared debug keystore and deliver to the user's APK folder (never overwrite `%USERPROFILE%\.android\debug.keystore`).
   5. Write commit message in English with a `Co-Authored-By:` trailer, and push to `origin/main` (run `git pull --rebase` first if needed).

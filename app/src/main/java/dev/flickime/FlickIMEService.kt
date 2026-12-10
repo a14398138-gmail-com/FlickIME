@@ -217,11 +217,14 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
     /** When the commit they follow was made (its own cursor echo must not take them away). */
     private var nextWordsAt = 0L
 
-    /** Right after a commit: the words that came after [ctx]'s last word before, in the empty bar. */
-    private fun showNextWords(ctx: String) {
-        if (privateField || romajiMode || mode != Mode.KANA || !Prefs.nextWordPrediction(this)) return
+    /**
+     * Right after a commit: the words that came after [ctx]'s last word before, in the empty bar. [forUrl]: [ctx] ends
+     * with a post's link on X ([Converter.urlNextWord]): shown in English mode too, and over a fresh clip's chip.
+     */
+    private fun showNextWords(ctx: String, forUrl: Boolean = false) {
+        if (privateField || romajiMode || !forUrl && mode != Mode.KANA || !Prefs.nextWordPrediction(this)) return
         // a fresh clip's chip, or a panel over the keyboard, comes first
-        if (clipOpen || snippetOpen || emojiOpen || clipHistory.recent() != null) return
+        if (clipOpen || snippetOpen || emojiOpen || !forUrl && clipHistory.recent() != null) return
         val my = seq
         nextWordsAt = android.os.SystemClock.uptimeMillis()
         val filter = if (Prefs.nextWordParticles(this)) 0 else 1
@@ -254,6 +257,13 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         clipHistory.paste(stored, ic)
         showClips(false)
         updateBarButtons()
+        urlContext()?.let { showNextWords(it, forUrl = true) }
+    }
+
+    /** The text before the cursor when it ends with a post's link on X ([Converter.urlNextWord]), else null. */
+    private fun urlContext(): String? {
+        if (privateField || reading.isNotEmpty()) return null
+        return currentInputConnection?.getTextBeforeCursor(URL_CONTEXT, 0)?.toString()?.takeIf { Converter.urlNextWord(it) != null }
     }
 
     private fun showSnippets(on: Boolean) {
@@ -1240,10 +1250,12 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         privateField = password || noLearning
         mode = when {
             cls == InputType.TYPE_CLASS_NUMBER || cls == InputType.TYPE_CLASS_PHONE || cls == InputType.TYPE_CLASS_DATETIME -> Mode.NUMBER
-            password || variation == InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS || variation == InputType.TYPE_TEXT_VARIATION_URI -> Mode.ALPHA
+            password || variation == InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS -> Mode.ALPHA
             else -> Mode.KANA
         }
         if (::keyboard.isInitialized) applyMode()
+        // a field that opens with a post's link on X before the cursor: offer its quotes page at once
+        urlContext()?.let { showNextWords(it, forUrl = true) }
     }
 
     override fun onFinishInputView(finishingInput: Boolean) {
@@ -1549,8 +1561,15 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         }
         if (reading.isEmpty() && (newSelStart != oldSelStart || newSelEnd != oldSelEnd) && candidatesStart < 0) {
             english.cursorMoved(oldSelEnd, newSelStart, newSelEnd)
+            // right after a post's link on X (pasted by the app's own menu, or the cursor put there): its quotes page
+            val url = if (newSelStart == newSelEnd) urlContext() else null
+            if (url != null) {
+                // other next words still in the bar (a link pasted after a commit) give way to it
+                if (candidates.firstOrNull()?.surface != Converter.urlNextWord(url)) clearNextWords()
+                showNextWords(url, forUrl = true)
+            }
             // the user moved the cursor after the commit (not the commit's own echo): its next words no longer fit
-            if (android.os.SystemClock.uptimeMillis() - nextWordsAt > NEXT_WORDS_ECHO_MS) clearNextWords()
+            else if (android.os.SystemClock.uptimeMillis() - nextWordsAt > NEXT_WORDS_ECHO_MS) clearNextWords()
         }
     }
 
@@ -2315,7 +2334,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         if (reading.isEmpty()) { learner.compositionDone(entry); clearTouches() }
         if (reading.isNotEmpty()) refresh() else {
             // what the bar offers next follows the text up to and including this commit
-            val after = (compositionContext + c.surface).takeLast(40)
+            val after = (compositionContext + c.surface).takeLast(URL_CONTEXT)
             candidates = emptyList(); bumpSeq(); renderCandidates()
             showNextWords(after)
         }
@@ -2378,6 +2397,8 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         private const val LIVE_ZENZ_DELAY_MS = 200L
         /** Cursor updates this soon after a commit are its own echo, not the user moving the cursor. */
         private const val NEXT_WORDS_ECHO_MS = 400L
+        /** How much text before the cursor is read for a link (links to posts on X are longer than 40 characters). */
+        private const val URL_CONTEXT = 120
         /** A run of ⌫ that deleted at least this many characters of committed text offers "元に戻す". */
         private const val UNDO_DELETE_MIN = 4
         /** How long after our last write an editor showing no composing region means the app ended it. */

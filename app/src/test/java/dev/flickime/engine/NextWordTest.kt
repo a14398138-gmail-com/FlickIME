@@ -101,4 +101,43 @@ class NextWordTest {
         conv.config = conv.config.copy(nextWordMinCount = 2)
         assertEquals(listOf("予定"), conv.nextWords("明日").map { it.surface })
     }
+
+    @Test fun aLinkToAPostOnXIsFollowedByItsQuotesPage() {
+        val conv = freshConv()
+        fun first(ctx: String) = conv.nextWords(ctx).firstOrNull()
+        assertEquals("/quotes", first("https://x.com/user/status/1234567890123456789")?.surface)
+        assertEquals("/quotes", first("見て https://twitter.com/user/status/1234567890?s=20")?.surface)
+        assertEquals("quotes", first("https://mobile.x.com/user/status/12345/")?.surface)
+        assertEquals("/quotes", first("https://www.x.com/user/status/12345")?.surface)
+        // already the quotes page, another site, a space after the link, a look-alike host: nothing
+        assertEquals(null, Converter.urlNextWord("https://x.com/user/status/12345/quotes"))
+        assertEquals(null, Converter.urlNextWord("https://x.com/user/status/12345/quotes/"))
+        assertEquals(null, Converter.urlNextWord("https://example.com/foo"))
+        assertEquals(null, Converter.urlNextWord("https://x.com/user/status/12345 "))
+        assertEquals(null, Converter.urlNextWord("https://x.com/user/status/12345\n"))
+        assertEquals(null, Converter.urlNextWord("https://box.com/user/status/12345"))
+        assertTrue(conv.nextWords("https://x.com/user/status/12345/quotes").none { it.surface.endsWith("quotes") })
+        assertTrue(conv.nextWords("https://example.com/foo").isEmpty())
+
+        val c = conv.nextWords("https://x.com/user/status/12345").first()
+        assertEquals(Candidate.Kind.PREDICTION, c.kind)
+        assertEquals(0, c.consumed)
+        assertEquals("/quotes", c.fullReading)
+        assertEquals(Candidate.Source.NEXT_WORD, c.source)
+    }
+
+    @Test fun theQuotesPageComesBeforeLearnedNextWordsWithoutRepeatsAndWithinTheLimit() {
+        val conv = freshConv()
+        val h = conv.history
+        // whatever was learned after the end of the link follows the quotes page, once
+        h.learnNext("12345", "/quotes", "/quotes")
+        h.learnNext("12345", "てんき", "天気")
+        h.learnNext("12345", "よてい", "予定")
+        assertEquals(listOf("/quotes", "予定", "天気"), conv.nextWords("https://x.com/user/status/12345").map { it.surface })
+        conv.config = conv.config.copy(nextWordLimit = 2)
+        assertEquals(listOf("/quotes", "予定"), conv.nextWords("https://x.com/user/status/12345").map { it.surface })
+        // learned next words are not needed, and the minimum count does not apply to the quotes page
+        conv.config = conv.config.copy(nextWordMinCount = 5)
+        assertEquals(listOf("/quotes"), conv.nextWords("https://x.com/user/status/12345").map { it.surface })
+    }
 }
