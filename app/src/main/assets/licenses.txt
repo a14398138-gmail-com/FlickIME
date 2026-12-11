@@ -7,7 +7,8 @@ Copyright (c) Works Applications Co., Ltd.
 https://github.com/WorksApplications/SudachiDict
 利用方法: small / core / notcore 辞書の見出し語を読み・品詞・コストに変換し、
 Mozc 形式の変換辞書（assets/dict.bin）に追加しています（品詞を Mozc の品詞 ID に
-対応付け、コストを付け直しています）。SudachiDict に含まれる他のデータの帰属は、
+対応付け、コストを付け直しています）。英字で書く見出し語（Windows など）は、読みとともに
+かなから英語への候補（assets/en.tsv）にも使っています。SudachiDict に含まれる他のデータの帰属は、
 SudachiDict 配布物の LEGAL / NOTICE の記載に従います。
 
 ────────────────────────────────

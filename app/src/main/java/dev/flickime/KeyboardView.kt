@@ -285,7 +285,9 @@ class KeyboardView(context: Context, private val listener: Listener, private val
                 showFlick -> k.flicks.getOrNull(dir) ?: ""
                 k.action == Action.Shift -> if (shift == 2) "⇪" else "⇧"
                 effective(k) == Action.Report -> if (reporting) "✓" else "👎"
-                effective(k) != k.action -> "゛゜"
+                // only the globe key's ゛゜: ◀▶ also act differently while any key is flicked up (JumpLeft / JumpRight,
+                // [dir] is shared), and showed ゛゜ then
+                effective(k) == Action.Dakuten -> "゛゜"
                 else -> out(k, k.label)!!
             }
             labelPaint.color = if (k.primary) Color.WHITE else textColor
@@ -582,7 +584,14 @@ class KeyboardView(context: Context, private val listener: Listener, private val
                     if (shift == 0) shift = 1
                     pressed = null
                 } else if (pressed != null && !gliding) {
-                    finish() // two-thumb typing: the first key is typed as the second lands
+                    // two-thumb typing: the first key is typed as the second lands. A flick under way may not have
+                    // reached the threshold yet (it was typed as the centre kana): judge it from where that finger is
+                    // now, with a lower threshold
+                    val idx = e.findPointerIndex(activeId)
+                    if (idx >= 0 && dir == 0 && !lpOpen && !layout.glide && (pressed?.flicks?.size ?: 0) > 1) {
+                        dir = flickDir(e.getX(idx) - downX, e.getY(idx) - downY, flickThresholdDp * dp * ROLLOVER_FLICK_FRACTION)
+                    }
+                    finish()
                 }
                 activeId = e.getPointerId(i)
                 begin(e.getX(i), e.getY(i), e.eventTime)
@@ -665,9 +674,7 @@ class KeyboardView(context: Context, private val listener: Listener, private val
                     if (!gliding && pressed?.letter != null && d2 > gThresh * gThresh) { gliding = true; repeat.removeCallbacks(longPress) }
                     if (gliding) invalidate()
                 } else {
-                    val fThresh = flickThresholdDp * dp
-                    val nd = if (d2 < fThresh * fThresh) 0
-                    else if (abs(dx) > abs(dy)) (if (dx < 0) 1 else 3) else (if (dy < 0) 2 else 4)
+                    val nd = flickDir(dx, dy, flickThresholdDp * dp)
                     val prevDir = dir
                     if (nd != dir) dir = nd
                     // a flick under way is not a long-press (the digits have both)
@@ -733,6 +740,13 @@ class KeyboardView(context: Context, private val listener: Listener, private val
     companion object {
         /** How long a held ⌫ stops at a 、。 or at the committed text. */
         const val HIT_STOP_MS = 450L
+        /** The flick threshold, scaled, for a finger still moving when the next one lands (two-thumb typing). */
+        const val ROLLOVER_FLICK_FRACTION = 0.5f
+
+        /** 0 centre, 1 left, 2 up, 3 right, 4 down: a move of ([dx], [dy]) px, a flick from [threshold] px on. */
+        fun flickDir(dx: Float, dy: Float, threshold: Float): Int =
+            if (dx * dx + dy * dy < threshold * threshold) 0
+            else if (abs(dx) > abs(dy)) (if (dx < 0) 1 else 3) else (if (dy < 0) 2 else 4)
         private val FLICK_VX = floatArrayOf(0f, -1f, 0f, 1f, 0f)
         private val FLICK_VY = floatArrayOf(0f, 0f, -1f, 0f, 1f)
     }

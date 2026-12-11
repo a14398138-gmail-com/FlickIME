@@ -62,6 +62,20 @@ class ConverterTest {
         assertTrue(conv.candidates("あした").none { it.kind == Candidate.Kind.ENGLISH && it.consumed == 3 })
     }
 
+    /** en.tsv from 12/11: proper nouns keep their capitals, newer service words, and no English on everyday readings. */
+    @Test fun englishTable() {
+        // a word the dictionary also has (GitHub from NEologd) is listed once, under the dictionary's kind
+        fun shown(r: String) = conv.candidates(r).filter { it.consumed == r.length }.map { it.surface }
+        fun english(r: String) = conv.candidates(r).filter { it.kind == Candidate.Kind.ENGLISH && it.consumed == r.length }.map { it.surface }
+        assertTrue("GitHub" in shown("ぎっとはぶ"))
+        assertTrue("Google" in shown("ぐーぐる"))
+        assertTrue("google" !in shown("ぐーぐる"))
+        assertTrue("Windows" in shown("ういんどうず"))
+        assertTrue("column" in english("こらむ"))
+        assertTrue("ChatGPT" in shown("ちゃっとじーぴーてぃー"))
+        assertTrue(english("わかる").isEmpty())
+    }
+
     @Test fun symbols() {
         val c = conv.candidates("やじるし").map { it.surface }
         println(c.take(16))
@@ -539,8 +553,13 @@ class ConverterTest {
         assertEquals("6", LetterSpell.lookup("しっくす"))
         assertEquals(null, LetterSpell.lookup("あ"))
 
-        assertEquals(listOf(2 to "M", 2 to "I", 4 to "6"), conv.align("えむあいしっくす", "MI6"))
-        assertEquals(listOf(2 to "Ｍ", 2 to "Ｉ", 4 to "６"), conv.align("えむあいしっくす", "ＭＩ６"))
+        // えむあい is also MI in en.tsv (from 12/11), so either split is right
+        for ((s, six) in listOf("MI6" to "6", "ＭＩ６" to "６")) {
+            val a = conv.align("えむあいしっくす", s)!!
+            assertEquals(8, a.sumOf { it.first })
+            assertEquals(s, a.joinToString("") { it.second })
+            assertEquals(4 to six, a.last())
+        }
         val aNum = conv.align("いちまん", "10000")!!
         assertEquals(4, aNum.sumOf { it.first })
         assertEquals("10000", aNum.joinToString("") { it.second })

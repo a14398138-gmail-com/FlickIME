@@ -4,11 +4,13 @@
 usage: build_predict_eval.py LOG.jsonl OUT_DIR [TEST_FROM_TS]
 
 Writes OUT_DIR/events.jsonl: every usable commit in time order, one per line:
-  {"i", "ts", "split": "warm"|"dev"|"test"|"edited", "context", "reading", "surface", "kind", "target": bool}
+  {"i", "ts", "split": "warm"|"dev"|"test"|"edited", "context", "context_kind", "reading", "surface", "kind", "target": bool}
 - commits deleted right afterwards (a correction removing >= half of it) are dropped:
   they were wrong, so they are neither learned nor scored; so are commits replaced by the same
   reading typed again (a "retype" line, from 1.05)
 - "target": scored for prediction (2..12 reading chars, surface is not just the kana / a symbol)
+- "context": the 40 characters before the composition, as the phone's engine had them (engine_context below);
+  when what the composition showed cannot be told apart, no context (counted in summary.json "context")
 - commits the user then deleted part of (less than half, from 12/10) are kept and learned, as the app learned them,
   but never scored (split "edited" instead of dev / test): what was committed is not known to be what the user
   wanted, and scoring it as the answer favours whatever engine and zenz model wrote it at the time
@@ -33,6 +35,44 @@ for r in rows:
         wrong.add(r['ref'])
 
 KANA = re.compile(r'^[ぁ-ゖーァ-ヺ]+$')
+
+
+def katakana(s):
+    return ''.join(chr(ord(ch) + 0x60) if 'ぁ' <= ch <= 'ゖ' else ch for ch in s)
+
+
+def engine_context(r):
+    """The text before the composition: what the phone's engine was given as the left context, and how it was found.
+
+    The log's context_before is the text before the cursor when the commit was made, so it ends with what the
+    composition showed. Up to 1.26 that was the reading; from 1.27 the live conversion shows the converted text there
+    (the first candidate, which is usually the answer). Only stripping the reading left that in the context: on the
+    12/08 test split 266 of 648 scored rows had the answer at the end of their context (12/11).
+    From 1.52 the commit line carries the engine's context itself (engine_context)."""
+    if 'engine_context' in r:
+        return r['engine_context'], 'logged'
+    full = r.get('full_reading') or ''
+    # 80 characters when the text is longer than 40 (from 1.43): after the shown text goes, 40 are still left
+    ctx = r.get('context_long') or r.get('context_before', '')
+    if not full:
+        return ctx, 'next_word'   # nothing was being composed
+    # how much of the reading was committed: logged from 1.48; before that the committed reading is the head of it
+    consumed = r.get('consumed', len(r['reading']) if full.startswith(r['reading']) else len(full))
+    rest = full[consumed:]
+    shown = [full, katakana(full), r['surface'] + rest,
+             r['top'] + rest if r.get('top') else '',   # no top: the bare kana rest would leave the converted head
+             (r.get('unsure') or '').split('@')[0],   # the live conversion, when it had a doubtful word (1.43+)
+             r['surface'] if rest else '']   # a partial commit with the cursor at the split (◀): only the left half is before it
+    hits = [d for d in shown if d and ctx.endswith(d)]
+    if not hits:
+        # something else was shown (another live conversion, a converted head with a kana tail ...): its length is
+        # not known, so no context rather than one that may hold part of the answer
+        return '', 'unknown'
+    d = max(hits, key=len)   # nested matches: the longer one leaves nothing of the shown text behind
+    return ctx[:len(ctx) - len(d)], 'reading' if d in (full, katakana(full)) else 'converted'
+
+
+context_kinds, unknown_targets = {}, set()
 events = []
 for r in commits:
     if r['ts'] in wrong:
@@ -45,11 +85,11 @@ for r in commits:
         continue
     target = (2 <= len(reading) <= 12 and r['kind'] in ('SENTENCE', 'WORD', 'PREDICTION', 'ENGLISH')
               and not KANA.match(surface) and surface != reading)
-    ctx = r.get('context_before', '')
-    # context_before ends with the composing reading itself; keep only the text before it
-    if ctx.endswith(r['full_reading']):
-        ctx = ctx[: len(ctx) - len(r['full_reading'])]
-    events.append({'ts': r['ts'], 'context': ctx[-40:], 'reading': reading, 'surface': surface,
+    ctx, how = engine_context(r)
+    context_kinds[how] = context_kinds.get(how, 0) + 1
+    if target and how == 'unknown':
+        unknown_targets.add(r['ts'])
+    events.append({'ts': r['ts'], 'context': ctx[-40:], 'context_kind': how, 'reading': reading, 'surface': surface,
                    'kind': r['kind'], 'target': target, 'rank': r.get('rank', 0),
                    # what was being composed when this was picked: longer than reading for a partial commit
                    # (only the first word of what was typed was committed)
@@ -82,6 +122,9 @@ with open(os.path.join(out, 'bad.tsv'), 'w', encoding='utf-8') as f:
 summary = {s: {'events': sum(e['split'] == s for e in events), 'targets': sum(e['split'] == s and e['target'] for e in events)}
            for s in ('warm', 'dev', 'test', 'edited')}
 summary['dropped_corrected'] = len(wrong)
+# how each commit's context was found (engine_context); "unknown" ones are scored with no context
+summary['context'] = context_kinds
+summary['context_unknown_scored'] = {s: sum(e['split'] == s and e['ts'] in unknown_targets for e in events) for s in ('dev', 'test')}
 summary['bad_reports'] = len(bad)
 json.dump(summary, open(os.path.join(out, 'summary.json'), 'w'), indent=1)
 print(json.dumps(summary))

@@ -76,11 +76,13 @@ class EnglishTyping(private val host: Host) {
         // typed words count too (the word before it, from the text in front of what was typed)
         val beforeAll = host.inputConnection?.getTextBeforeCursor(w.length + 41, 0)?.toString().orEmpty()
         val cut = beforeAll.lastIndexOf(w)
-        learnGlide(w, previousWord(if (cut >= 0) beforeAll.substring(0, cut) else ""), null, null)
+        // before learnGlide: the worker runs in order, and once learned the word is no longer new, so its spelling
+        // (FlickIME, not flickime) was never kept
         host.worker.execute {
             val g = runCatching { Engine.glide(ctx) }.getOrNull() ?: return@execute
             if (!g.contains(w)) { g.addUserWord(w); host.io.execute { UserWordsStore.add(ctx, w) } }
         }
+        learnGlide(w, previousWord(if (cut >= 0) beforeAll.substring(0, cut) else ""), null, null)
     }
 
     /** [text] was typed on the English keyboard (before it is sent to the editor). */

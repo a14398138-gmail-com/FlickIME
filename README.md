@@ -21,7 +21,7 @@
 | ファイル | 生成 |
 | --- | --- |
 | dict.bin / conn.bin | `tools/build_extra_dict.py` → `tools/build_dict.py`（Mozc `src/data/dictionary_oss`） |
-| en.tsv | `tools/build_english.py`（JMdict） |
+| en.tsv | `tools/build_english.py`（JMdict・SudachiDict・`tools/english_extra.tsv`） |
 | symbols.tsv / emoji_panel.tsv | `tools/build_symbols.py`, `tools/build_emoji.py` |
 | en_words.txt | `tools/build_words.py`（wordfreq） |
 | lm.bin | `tools/lm_corpus.py` → `tools/build_lm.py`（Wikipedia + Tatoeba、MeCab/IPAdicで分割） |

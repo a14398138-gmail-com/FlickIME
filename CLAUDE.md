@@ -6,10 +6,10 @@
 - Read [AGENTS.md](AGENTS.md) and [docs/HANDOFF.md](docs/HANDOFF.md) first for project architecture, conventions, evaluation scripts, and release history.
 - If `CLAUDE.local.md` exists in the repo root (gitignored), read it for this machine's Windows paths, keystore details, and APK delivery steps.
 
-## Current State (`main` @ v1.51)
+## Current State (`main` @ v1.52)
 - Single-user Android Japanese flick IME (target device: POCO F7).
 - Pure Kotlin conversion/glide engine lives under `app/src/main/java/dev/flickime/engine/`; UI/IME service lives under `app/src/main/java/dev/flickime/`.
-- Unit tests (`testDebugUnitTest`): 146 tests (136 passed, 10 host-gated `ZenzTest` skips when `ZENZ_LIB` / `ZENZ_MODEL` are unset, 0 failures).
+- Unit tests (`testDebugUnitTest`): 150 tests (140 passed, 10 host-gated `ZenzTest` skips when `ZENZ_LIB` / `ZENZ_MODEL` are unset, 0 failures).
 - v1.37 added next-word (zero query) predictions after a commit: `UserHistory` `nexts` table (separate from conversion `pairs`), `Converter.nextWords`, `PredEval` zero-query taps (`zq=`). v1.38 offers particles / auxiliaries as next words too (`nextWordFilter = 0`; setting `next_word_particles` switches back to 1).
 - v1.39 repairs a kana typed on a neighbouring key (same flick, `KeySlips`) and わ ⇄ ゛ slips, and lets zenz judge slip repairs with the reading as it was meant (`Converter.zenzSlipShow = -1` second place, `zenzSlipFirst = 3` first place; narrow n-gram repairs stay as before). Measure with `tools/predeval/slip.sh` (`SLIP_KINDS`, `SLIP_DUMP`).
 - v1.40 lets zenz choose among the best 3 slip repairs (`Converter.zenzSlipCandidates`) and also repairs another flick of the same key (`flickSlipPenalty = 2000`, zenz verdict only). The last committed word as the n-gram's left context (`Converter.leftWord`, `leftContext`) is wired up but off: no gain with zenz. `SLIP_DUMP` lines carry each repair's kind for offline sweeps. It also fixes the missed-゛ position shifting past text typed after it (`Converter.missedAfterEdit`) and clears the slip-repair caches when the history changes.
@@ -28,13 +28,14 @@
 - Eval data (12/10): `build_predict_eval.py` no longer scores a commit the user then deleted part of (less than half): split `edited`, learned but not scored (it favoured whatever wrote it at the time). 12/04, 12/08 and 12/09 are rebuilt (old files `pre1210_*`); numbers from before 12/10 are on the old data.
 - 12/10 OpenCode loop, 10 workers in parallel (Muse Ember 1.1 / SubQ Savant 1.4, worktrees `C:\fw\NN`, 12/08 warm + dev only): none adopted. Re-measured with zenz on the splits they never saw (12/08 test, 12/09, 12/04), every patch moved 0-1 rows (HANDOFF "10 並列"). OpenCode's shell on Windows is PowerShell 5.1: give it Git Bash commands as `& 'C:\Program Files\Git\bin\bash.exe' -c '...'`.
 - v1.51: URL fields no longer switch to the English layout; right after a link to a post on X / Twitter the empty bar offers `/quotes` first (`Converter.urlNextWord`, also after a paste, when the field opens and when the cursor lands there; English mode and a fresh clip do not block it).
+- v1.52 (12/11): eval data fixed: `context_before` ends with what the composition showed, which since 1.27 (live conversion) is usually the answer, and `build_predict_eval.py` only stripped the reading, so 12/08 test / 12/09 test had the answer in zenz's context (`engine_context` strips the shown text, `context_kind`, unknown rows get no context; 12/08 test top1 84.4 -> 83.3, 12/08 dev unchanged). Comparisons before 12/11 (10-worker recheck, Colab models, `phone-log-e2`) used the leaky data; rebuild the Colab evalkit before reusing it. Commit lines now log `engine_context`. Round-2 Ember review (84 findings, Ember-verified, big ones checked by hand): leaving a field commits the Space-picked candidate, typed English words keep their capitals, a flick under way when the second thumb lands is judged at half the threshold (`KeyboardView.flickDir`). ◀▶ no longer show ゛゜ while any key is flicked up. `en.tsv` rebuilt from JMdict + SudachiDict + `tools/english_extra.tsv` (43,338 readings / 48,840 words, capitals kept; everyday readings like はい -> hi included at the author's request): 117 common English / service words visible 63.2 -> 82.9%, logs unchanged but -1 row on 12/08 dev (HANDOFF 1.52).
 - **Romaji keyboard (`Prefs.romajiInput` / `Layouts.romaji`) is frozen** per user request (keep off by default; do not extend unless asked).
 
 ## Core Workflow & Rules
 - Reply concisely in Japanese; lead with conclusions and use plain explanations.
 - Standard delivery workflow per feature/fix:
   1. Implement change and add unit tests under `app/src/test/java/dev/flickime/`.
-  2. Bump `versionCode` and `versionName` in `app/build.gradle.kts` (currently `151` / `"1.51"`).
+  2. Bump `versionCode` and `versionName` in `app/build.gradle.kts` (currently `152` / `"1.52"`).
   3. Run unit tests + debug APK build (`testDebugUnitTest assembleDebug`).
   4. Sign APK with the shared debug keystore and deliver to the user's APK folder (never overwrite `%USERPROFILE%\.android\debug.keystore`).
   5. Write commit message in English with a `Co-Authored-By:` trailer, and push to `origin/main` (run `git pull --rebase` first if needed).

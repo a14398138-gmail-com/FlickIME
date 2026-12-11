@@ -1,0 +1,334 @@
+# kana reading <TAB> English word(s): offered first for that reading (tools/build_english.py -> assets/en.tsv)
+# newer services, apps and developer words that JMdict / SudachiDict lack or lowercase; one line per reading variant
+# (everyday readings too: はい hi, ばい bye, こんだ conda — the author asked for them on 12/11)
+# --- AI
+ちゃっとじーぴーてぃー	ChatGPT
+じーぴーてぃー	GPT
+くろーど	Claude
+くろーどこーど	Claude Code
+あんそろぴっく	Anthropic
+おーぷんえーあい	OpenAI
+じぇみに	Gemini
+じぇみない	Gemini
+こぱいろっと	Copilot
+ぱーぷれきしてぃ	Perplexity
+ぱーぷれきしてぃー	Perplexity
+みっどじゃーにー	Midjourney
+はぎんぐふぇいす	Hugging Face
+らま	Llama
+みすとらる	Mistral
+でぃーぷしーく	DeepSeek
+くうぇん	Qwen
+おーぷんこーど	OpenCode
+かーそる	Cursor
+えるえるえむ	LLM
+えーあい	AI
+じぇないえーあい	GenAI
+じぇねらてぃぶえーあい	generative AI
+えーじぇんと	agent
+えーじぇんてぃっく	agentic
+ぷろんぷと	prompt
+とーくん	token
+ふぁいんちゅーにんぐ	fine-tuning
+えむしーぴー	MCP
+とらんすふぉーまー	Transformer
+ふぁいんちゅーん	fine-tune
+でぃーぷらーにんぐ	deep learning
+ましんらーにんぐ	machine learning
+にゅーらるねっとわーく	neural network
+でーたせっと	dataset
+べんちまーく	benchmark
+いんふぁれんす	inference
+えんべでぃんぐ	embedding
+# --- developer
+ぎっと	git	Git
+ぎっとはぶ	GitHub
+ぎっとらぶ	GitLab
+ぷるりく	pull request	PR
+ぷるりくえすと	pull request
+こみっと	commit
+ぷっしゅ	push
+ぷる	pull
+まーじ	merge
+ぶらんち	branch
+りべーす	rebase
+ちぇっくあうと	checkout
+くろーん	clone
+ふぉーく	fork
+いしゅー	issue
+りぽじとり	repository	repo
+りぽ	repo
+でぷろい	deploy
+びるど	build
+でばっぐ	debug
+てすと	test
+りりーす	release
+りふぁくたりんぐ	refactoring
+りふぁくた	refactor
+りふぁくたー	refactor
+こーどれびゅー	code review
+れびゅー	review
+ばぐ	bug
+ぱっち	patch
+ほっとふぃっくす	hotfix
+ろぐ	log
+えらー	error
+わーにんぐ	warning
+すたっくとれーす	stack trace
+くらっしゅ	crash
+せぐふぉ	segfault
+でーたべーす	database
+くえり	query
+くえりー	query
+えーぴーあい	API
+えすでぃーけー	SDK
+しーえるあい	CLI
+じーゆーあい	GUI
+ゆーあい	UI
+ゆーえっくす	UX
+ふろんとえんど	frontend
+ばっくえんど	backend
+ふるすたっく	full stack
+さーばー	server
+くらいあんと	client
+ふれーむわーく	framework
+らいぶらり	library
+ぱっけーじ	package
+もじゅーる	module
+でぃぺんでんしー	dependency
+すくりぷと	script
+しぇる	shell
+たーみなる	terminal
+こんそーる	console
+えでぃた	editor
+えでぃたー	editor
+あいでぃーいー	IDE
+ぶいえすこーど	VS Code
+びじゅあるすたじおこーど	Visual Studio Code
+びじゅあるすたじお	Visual Studio
+あんどろいどすたじお	Android Studio
+えっくすこーど	Xcode
+いんてりじぇい	IntelliJ
+じぇっとぶれいんず	JetBrains
+ぐれいどる	Gradle
+めいぶん	Maven
+えぬぴーえむ	npm
+ぴっぷ	pip
+こんだ	conda
+あなこんだ	Anaconda
+じゅぴたー	Jupyter
+ぐーぐるこらぼ	Google Colab
+こらぼ	Colab
+どっかー	Docker
+くばねてぃす	Kubernetes
+くーばねてぃす	Kubernetes
+えいだぶりゅーえす	AWS
+あまぞんうぇぶさーびす	Amazon Web Services
+あじゅーる	Azure
+じーしーぴー	GCP
+ふぁいあべーす	Firebase
+ばーせる	Vercel
+ねとりふぁい	Netlify
+くらうどふれあ	Cloudflare
+ぎっとはぶあくしょんず	GitHub Actions
+しーあい	CI
+りなっくす	Linux
+うぶんとぅ	Ubuntu
+でびあん	Debian
+まっくおーえす	macOS
+あいおーえす	iOS
+ぱいそん	Python
+じゃば	Java
+じゃばすくりぷと	JavaScript
+たいぷすくりぷと	TypeScript
+ことりん	Kotlin
+すうぃふと	Swift
+らすと	Rust
+ごーらんぐ	Go	golang
+しーぷらぷら	C++
+しーしゃーぷ	C#
+るびー	Ruby
+ぴーえいちぴー	PHP
+えすきゅーえる	SQL
+じぇいそん	JSON
+らぐ	RAG
+じぇーそん	JSON
+やむる	YAML
+まーくだうん	Markdown
+えいちてぃーえむえる	HTML
+しーえすえす	CSS
+りあくと	React
+ぶい	Vue
+ねくすとじぇーえす	Next.js
+びゅー	Vue
+のーど	Node.js
+のーどじぇーえす	Node.js
+でぃーの	Deno
+ふらった	Flutter
+ふらったー	Flutter
+じぇっとぱっくこんぽーず	Jetpack Compose
+ぱいとーち	PyTorch
+てんそるふろー	TensorFlow
+なんぱい	NumPy
+ぱんだす	pandas
+じーじーゆーえふ	GGUF
+くだ	CUDA
+らましーぴーぴー	llama.cpp
+えぬびでぃあ	NVIDIA
+じーぴーゆー	GPU
+しーぴーゆー	CPU
+えぬぴーゆー	NPU
+らずぱい	Raspberry Pi
+らずべりーぱい	Raspberry Pi
+あるでぃーの	Arduino
+すたっくおーばーふろー	Stack Overflow
+きゅーた	Qiita
+ぜん	Zenn
+# --- apps and services
+ぐーぐる	Google
+ぐーぐるどらいぶ	Google Drive
+ぐーぐるどきゅめんと	Google Docs
+ぐーぐるまっぷ	Google Maps
+ぐーぐるまっぷす	Google Maps
+ぐーぐるかれんだー	Google Calendar
+じーめーる	Gmail
+ゆーちゅーぶ	YouTube
+ゆーちゅーぶみゅーじっく	YouTube Music
+ゆーちゅーばー	YouTuber
+ついったー	Twitter
+えっくす	X
+いんすたぐらむ	Instagram
+いんすた	Instagram	Insta
+ふぇいすぶっく	Facebook
+すれっず	Threads
+ぶるーすかい	Bluesky
+みすきー	Misskey
+ますとどん	Mastodon
+てぃっくとっく	TikTok
+らいん	LINE
+でぃすこーど	Discord
+すらっく	Slack
+ちーむず	Teams
+ずーむ	Zoom
+のーしょん	Notion
+ふぃぐま	Figma
+きゃんば	Canva
+おぶしでぃあん	Obsidian
+えばーのーと	Evernote
+どろっぷぼっくす	Dropbox
+わんどらいぶ	OneDrive
+あいくらうど	iCloud
+すぽてぃふぁい	Spotify
+ねとふり	Netflix
+ねっとふりっくす	Netflix
+あまぷら	Amazon Prime
+あまぞん	Amazon
+あまぞんぷらいむ	Amazon Prime
+あまぞんぷらいむびでお	Prime Video
+ゆーねくすと	U-NEXT
+にこにこ	niconico
+ぴくしぶ	pixiv
+うぃきぺでぃあ	Wikipedia
+れでぃっと	Reddit
+くおら	Quora
+めるかり	Mercari
+ぺいぺい	PayPay
+ぱすも	PASMO
+すいか	Suica
+あっぷる	Apple
+あっぷるうぉっち	Apple Watch
+あっぷるぺい	Apple Pay
+あいふぉん	iPhone
+あいふぉーん	iPhone
+あいぱっど	iPad
+まっくぶっく	MacBook
+まっくぶっくえあ	MacBook Air
+まっくぶっくぷろ	MacBook Pro
+えあぽっず	AirPods
+えあどろっぷ	AirDrop
+ぐーぐるぴくせる	Google Pixel
+ぴくせる	Pixel
+ぎゃらくしー	Galaxy
+しゃおみ	Xiaomi
+ぽこ	POCO
+まいくろそふと	Microsoft
+ういんどうず	Windows
+うぃんどうず	Windows
+ういんどうずいれぶん	Windows 11
+おふぃす	Office
+わーど	Word
+えくせる	Excel
+ぱわぽ	PowerPoint
+ぱわーぽいんと	PowerPoint
+あうとるっく	Outlook
+えっじ	Edge
+くろーむ	Chrome
+ぐーぐるくろーむ	Google Chrome
+ふぁいあふぉっくす	Firefox
+さふぁり	Safari
+ぶらうざ	browser
+ぶらうざー	browser
+にんてんどーすいっち	Nintendo Switch
+すいっち	Switch
+ぷれすて	PlayStation
+ぷれいすてーしょん	PlayStation
+すちーむ	Steam
+まいんくらふと	Minecraft
+まいくら	Minecraft
+ぞてろ	Zotero
+# --- everyday English
+ないす	nice
+せんきゅー	thank you	thanks
+さんきゅー	thank you	thanks
+さんくす	thanks
+ぷりーず	please
+そーりー	sorry
+おーけー	OK
+はい	hi
+ばい	bye
+おっけー	OK
+おけ	OK
+ぐっど	good
+ぐっどもーにんぐ	good morning
+ぐっどないと	good night
+はろー	hello
+ばいばい	bye-bye
+いえす	yes
+のー	no
+わお	wow
+わーお	wow
+おーまいがー	oh my god	OMG
+ろる	lol
+らぶ	love
+はっぴー	happy
+らっきー	lucky
+ぐっじょぶ	good job
+ないすとらい	nice try
+ゆーざー	user
+えんじにあ	engineer
+でざいん	design
+あるごりずむ	algorithm
+あぷり	app
+あっぷでーと	update
+だうんろーど	download
+あっぷろーど	upload
+ろぐいん	login	log in
+ろぐあうと	logout	log out
+さいんいん	sign in
+さいんあっぷ	sign up
+ぱすわーど	password
+あかうんと	account
+せってぃんぐ	setting	settings
+すくしょ	screenshot
+すくりーんしょっと	screenshot
+すまほ	smartphone
+わいふぁい	Wi-Fi
+ぶるーとぅーす	Bluetooth
+ゆーえすびー	USB
+ぴーでぃーえふ	PDF
+きーぼーど	keyboard
+まうす	mouse
+ふぉるだ	folder
+ふぉるだー	folder
+ふぁいる	file
+もでる	model

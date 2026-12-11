@@ -1267,7 +1267,13 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         liveHoldKana = false
         cursorMover.reset()
         // the app took the composition (a suggestion of its own tapped): committing now would write into its text
-        if (reading.isNotEmpty()) { if (compositionTaken()) dropComposition() else commitCurrent() }
+        if (reading.isNotEmpty()) {
+            if (compositionTaken()) dropComposition()
+            // a candidate picked with Space is what the field shows: commit that (and the kana after it, shown as
+            // kana), not the live conversion / the kana it replaced
+            else if (selected >= 0) { commitCandidate(selected); if (reading.isNotEmpty()) commitKana() }
+            else commitCurrent()
+        }
         learner.corrections.finish()
         learner.clearPairs()
         english.finishTypedWord()
@@ -2289,6 +2295,9 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
                     // how much of full_reading the candidate covered (a prediction covers the typed part)
                     .put("consumed", c.consumed)
                     .put("context_before", before)
+                    // what the engine was given as the left context: context_before ends with what the composition
+                    // showed (the live conversion from 1.27), which an eval must not see (build_predict_eval.py)
+                    .put("engine_context", compositionContext)
                 if (beforeLong.length > before.length) ev.put("context_long", beforeLong)
                 if (touchLog.isNotEmpty()) ev.put("touches", touchLog.toString().trimEnd())
                 // which list it came from and what of it was on screen (ConvEval models the bar; this is the phone's)
