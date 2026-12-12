@@ -120,6 +120,7 @@ class KeyboardView(context: Context, private val listener: Listener, private val
     private val arrowSlider = CursorSlider(baseStepDp = 12f)
     private val spaceSlider = CursorSlider(baseStepDp = 13f)
     private var lastMoveTime = 0L
+    private var downTimeMs = 0L
 
     private var bsSliding = false
     private var bsTickCount = 0
@@ -504,7 +505,7 @@ class KeyboardView(context: Context, private val listener: Listener, private val
         }
         pressed = hit
         downX = x; downY = y; curX = x; curY = y; dir = 0; gliding = false
-        lastMoveTime = timeMs
+        lastMoveTime = timeMs; downTimeMs = timeMs
         spaceDrag = false; spaceAnchorX = x
         arrowSlider.reset(); spaceSlider.reset()
         bsSliding = false; bsTickCount = 0; bsFlicked = false
@@ -653,7 +654,8 @@ class KeyboardView(context: Context, private val listener: Listener, private val
                     if (!spaceDrag && abs(x - downX) >= startThresh) {
                         spaceDrag = true
                         listener.onCursorSlide(true)
-                        spaceSlider.reset(downX / dp, lastMoveTime)
+                        // anchor at the press time: the previous move's time made the first 12dp look instant (2 steps)
+                        spaceSlider.reset(downX / dp, downTimeMs)
                         emitHorizontalSteps(spaceSlider.update(x / dp, evTime))
                         lastMoveTime = evTime
                         return true
@@ -678,7 +680,8 @@ class KeyboardView(context: Context, private val listener: Listener, private val
                     val prevDir = dir
                     if (nd != dir) dir = nd
                     // a flick under way is not a long-press (the digits have both)
-                    if (nd != 0 && lpOptions.isEmpty()) repeat.removeCallbacks(longPress)
+                    // (lpOptions stays filled after the first long-press, so it can't tell; an open list returned above)
+                    if (nd != 0) repeat.removeCallbacks(longPress)
                     if ((dir != 0 || prevDir != 0) && (pressed?.flicks?.size ?: 0) > 1) redraw()
                 }
             }

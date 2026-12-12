@@ -172,37 +172,37 @@ object Prefs {
 /** Encrypted storage for the learned (reading → surface) history. */
 object HistoryStore {
     private fun f(c: Context) = File(c.filesDir, "history.bin")
-    fun load(c: Context): String = runCatching { String(Crypto.decrypt(f(c).readBytes())) }.getOrDefault("")
-    fun save(c: Context, text: String) { runCatching { atomicWrite(f(c), Crypto.encrypt(text.toByteArray())) } }
-    fun clear(c: Context) { f(c).delete() }
+    fun load(c: Context): String = StoreIo.readText(f(c)) ?: ""
+    fun save(c: Context, text: String) { StoreIo.write(f(c), text.toByteArray()) }
+    fun clear(c: Context) { StoreIo.clear(f(c)) }
 }
 
 /** Encrypted storage for imported user-dictionary words. */
 object UserDictStore {
     private fun f(c: Context) = File(c.filesDir, "userdict.bin")
-    fun load(c: Context): String = runCatching { String(Crypto.decrypt(f(c).readBytes())) }.getOrDefault("")
-    fun save(c: Context, text: String) { runCatching { atomicWrite(f(c), Crypto.encrypt(text.toByteArray())) } }
-    fun clear(c: Context) { f(c).delete() }
+    fun load(c: Context): String = StoreIo.readText(f(c)) ?: ""
+    fun save(c: Context, text: String) { StoreIo.write(f(c), text.toByteArray()) }
+    fun clear(c: Context) { StoreIo.clear(f(c)) }
 }
 
 /** Encrypted list of English words the user typed by hand (one per line). */
 object UserWordsStore {
     private fun f(c: Context) = File(c.filesDir, "userwords.bin")
     fun load(c: Context): List<String> =
-        runCatching { String(Crypto.decrypt(f(c).readBytes())).lines().filter { it.isNotBlank() } }.getOrDefault(emptyList())
+        StoreIo.readText(f(c))?.lines()?.filter { it.isNotBlank() } ?: emptyList()
     @Synchronized fun add(c: Context, word: String) {
         val all = (load(c) + word).distinct()
-        runCatching { atomicWrite(f(c), Crypto.encrypt(all.joinToString("\n").toByteArray())) }
+        StoreIo.write(f(c), all.joinToString("\n").toByteArray())
     }
-    fun clear(c: Context) { f(c).delete() }
+    fun clear(c: Context) { StoreIo.clear(f(c)) }
 }
 
 /** What the glide decoder learned about this user (counts, word pairs), encrypted. */
 object GlideStore {
     private fun f(c: Context) = File(c.filesDir, "glide.bin")
-    fun load(c: Context): String = runCatching { String(Crypto.decrypt(f(c).readBytes())) }.getOrDefault("")
-    @Synchronized fun save(c: Context, text: String) { runCatching { atomicWrite(f(c), Crypto.encrypt(text.toByteArray())) } }
-    fun clear(c: Context) { f(c).delete() }
+    fun load(c: Context): String = StoreIo.readText(f(c)) ?: ""
+    @Synchronized fun save(c: Context, text: String) { StoreIo.write(f(c), text.toByteArray()) }
+    fun clear(c: Context) { StoreIo.clear(f(c)) }
 }
 
 /** Clipboard history kept by the keyboard (encrypted, like everything else it stores). */
@@ -213,7 +213,7 @@ object ClipStore {
     private fun f(c: Context) = File(c.filesDir, "clips.bin")
 
     fun load(c: Context): MutableList<ClipItem> = runCatching {
-        val arr = org.json.JSONArray(String(Crypto.decrypt(f(c).readBytes())))
+        val arr = org.json.JSONArray(StoreIo.readText(f(c)) ?: return@runCatching ArrayList<ClipItem>())
         MutableList(arr.length()) { i ->
             val o = arr.getJSONObject(i)
             ClipItem(o.getString("t"), o.optBoolean("p"), o.optLong("ts"))
@@ -223,7 +223,7 @@ object ClipStore {
     fun save(c: Context, items: List<ClipItem>) {
         val arr = org.json.JSONArray()
         items.forEach { arr.put(JSONObject().put("t", it.text).put("p", it.pinned).put("ts", it.time)) }
-        runCatching { atomicWrite(f(c), Crypto.encrypt(arr.toString().toByteArray())) }
+        StoreIo.write(f(c), arr.toString().toByteArray())
     }
 
     /** Newest first; pinned items are never dropped. */
@@ -238,7 +238,7 @@ object ClipStore {
     /** Bumped on clear so a running keyboard drops its in-memory copy too. */
     @Volatile var generation = 0
 
-    fun clear(c: Context) { f(c).delete(); generation++ }
+    fun clear(c: Context) { StoreIo.clear(f(c)); generation++ }
 }
 
 /**
@@ -246,20 +246,69 @@ object ClipStore {
  * half-written (and therefore undecryptable) history or dictionary behind.
  */
 fun atomicWrite(target: File, bytes: ByteArray) {
-    val tmp = File(target.parentFile, target.name + ".tmp")
-    java.io.FileOutputStream(tmp).use { o -> o.write(bytes); o.fd.sync() }
-    if (!tmp.renameTo(target)) { target.delete(); check(tmp.renameTo(target)) { "rename failed" } }
+    // One writer per target, each with its own temp file: a shared "<file>.tmp" let two overlapping saves
+    // rename each other's temp away and lose the file.
+    synchronized(StoreIo.lock(target)) {
+        val tmp = File.createTempFile(target.name + ".", ".tmp", target.parentFile)
+        try {
+            java.io.FileOutputStream(tmp).use { o -> o.write(bytes); o.fd.sync() }
+            if (!tmp.renameTo(target)) { target.delete(); check(tmp.renameTo(target)) { "rename failed" } }
+        } finally {
+            if (tmp.exists()) tmp.delete()
+        }
+    }
+}
+
+/**
+ * Reads for the encrypted stores that tells "no file yet" (empty, fine) from "could not read it" (a transient
+ * Keystore error, say). On a failure the file stays where it is (a copy goes to <name>.bad) and the store is not
+ * written again this process, so a bad start can never replace good data with an almost empty file; the next start
+ * reads it again. When the same file already failed before (its copy is there), its key is taken as gone for good:
+ * the store is written again, so learning does not stop forever, and the copy is kept.
+ */
+internal object StoreIo {
+    private val bad = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val locks = java.util.concurrent.ConcurrentHashMap<String, Any>()
+
+    fun lock(f: File): Any = locks.getOrPut(f.path) { Any() }
+
+    /** Decrypted bytes, or null when the file is missing or unreadable. */
+    fun read(f: File): ByteArray? {
+        if (!f.exists()) return null
+        return try {
+            Crypto.decrypt(f.readBytes()).also { bad.remove(f.path) }
+        } catch (e: Exception) {
+            val copy = File(f.path + ".bad")
+            val seen = runCatching { copy.exists() && copy.readBytes().contentEquals(f.readBytes()) }.getOrDefault(false)
+            if (!seen) {
+                bad.add(f.path)
+                runCatching { f.copyTo(copy, overwrite = true) }
+            }
+            null
+        }
+    }
+
+    fun readText(f: File): String? = read(f)?.let { String(it) }
+
+    /** Encrypts and writes, unless this store failed to load (then the old data stays untouched). */
+    fun write(f: File, plain: ByteArray) {
+        if (f.path in bad) return
+        runCatching { atomicWrite(f, Crypto.encrypt(plain)) }
+    }
+
+    /** The user cleared the store on purpose: later saves are fine again. */
+    fun clear(f: File) { f.delete(); bad.remove(f.path) }
 }
 
 /** The user's registered phrases (定型文), encrypted. */
 object SnippetStore {
     private fun f(c: Context) = File(c.filesDir, "snippets.bin")
     fun load(c: Context): List<String> = runCatching {
-        val arr = org.json.JSONArray(String(Crypto.decrypt(f(c).readBytes())))
+        val arr = org.json.JSONArray(StoreIo.readText(f(c)) ?: return@runCatching emptyList<String>())
         List(arr.length()) { arr.getString(it) }
     }.getOrElse { emptyList() }
     fun save(c: Context, items: List<String>) {
         val arr = org.json.JSONArray(); items.forEach { arr.put(it) }
-        runCatching { atomicWrite(f(c), Crypto.encrypt(arr.toString().toByteArray())) }
+        StoreIo.write(f(c), arr.toString().toByteArray())
     }
 }

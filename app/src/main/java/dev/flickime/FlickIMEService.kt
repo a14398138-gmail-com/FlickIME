@@ -58,6 +58,21 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
     private var romajiMode = false
     private val reading = StringBuilder()
     private var candidates: List<Candidate> = emptyList()
+    /**
+     * The reading [candidates] were converted for. The bar keeps the last list until the worker sends the next one, so
+     * right after ⌫ (かんじ → かん) it still offers 漢字: picking that would cut past the reading (a crash), and
+     * はし's 箸 would be committed and learnt for ばし. See [candidatesFit].
+     */
+    private var candidatesFor = ""
+    /** [candidates] were converted for the reading as it is now (not a list kept from before the last edit). */
+    private fun candidatesFit() = candidatesFor == reading.toString()
+    /** Romaji: the trailing n becomes ん; a list that fitted still does (a trailing n is converted as ん). */
+    private fun finalizeTrailingN(): Boolean {
+        val fit = candidatesFit()
+        if (!Romaji.finalizeTrailingN(reading)) return false
+        if (fit) candidatesFor = reading.toString()
+        return true
+    }
     private var selected = -1
     @Volatile private var seq = 0
     /** User-chosen length of the first segment (◀▶ while converting); 0 = automatic. */
@@ -121,7 +136,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         override fun log(ev: JSONObject) { io.execute { this@FlickIMEService.log.append(ev) } }
         override fun notice(text: String) = this@FlickIMEService.notice(text)
         override fun updateBarButtons() = this@FlickIMEService.updateBarButtons()
-        override fun commitComposition() { if (reading.isNotEmpty()) { if (selected >= 0) commitCandidate(selected) else commitCurrent() } }
+        override fun commitComposition() = this@FlickIMEService.commitComposition()
     })
 
     /** Absolute position of the start of the composition (or of the cursor when idle). */
@@ -231,7 +246,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         worker.execute {
             if (my != seq) return@execute
             val list = runCatching {
-                Engine.get(applicationContext).also { if (it.config.nextWordFilter != filter) it.config = it.config.copy(nextWordFilter = filter) }.nextWords(ctx)
+                Engine.get(applicationContext).also { c -> if (c.config.nextWordFilter != filter) c.updateConfig { it.copy(nextWordFilter = filter) } }.nextWords(ctx)
             }.getOrDefault(emptyList())
             if (list.isEmpty()) return@execute
             main.post {
@@ -609,7 +624,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
     }
 
     private fun setFloating(on: Boolean) {
-        if (reading.isNotEmpty()) { if (selected >= 0) commitCandidate(selected) else commitCurrent() }
+        commitComposition()
         Prefs.setFloating(this, on)
         setInputView(onCreateInputView())
     }
@@ -1234,6 +1249,11 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         lastSel = if (info.initialSelStart >= 0 && info.initialSelStart == info.initialSelEnd) info.initialSelStart else -1
         cursorMover.reset()
         english.reset()
+        // still composing here means no onFinishInputView came: rotation / dark mode (the framework restarts the view
+        // without it; in an app that handles them itself the field and our composing region stay) or the app restarting
+        // input. Leave what the composition shows as text, else the next key writes over it. Not a commit: after the
+        // app's restart the old connection has already finished it, and a commit would write it twice.
+        if (reading.isNotEmpty()) dropComposition()
         resetComposition()
         if (::clipPanel.isInitialized && clipOpen) showClips(false)
         if (::emojiPanel.isInitialized && emojiOpen) showEmoji(false)
@@ -1262,18 +1282,17 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         notice(null); bin.end()
         bsRunOn = false; bsRunText.setLength(0); bsStopAhead = false
         flushComposeDelete()
-        super.onFinishInputView(finishingInput)
         cursorSliding = false
         liveHoldKana = false
         cursorMover.reset()
         // the app took the composition (a suggestion of its own tapped): committing now would write into its text
         if (reading.isNotEmpty()) {
             if (compositionTaken()) dropComposition()
-            // a candidate picked with Space is what the field shows: commit that (and the kana after it, shown as
-            // kana), not the live conversion / the kana it replaced
-            else if (selected >= 0) { commitCandidate(selected); if (reading.isNotEmpty()) commitKana() }
-            else commitCurrent()
+            else commitComposition(finishing = true)
         }
+        // only after the commit: super finishes the composing text when just the view closes (Back), leaving what it
+        // showed in the field, and the commit would then write it a second time (今日今日)
+        super.onFinishInputView(finishingInput)
         learner.corrections.finish()
         learner.clearPairs()
         english.finishTypedWord()
@@ -1429,21 +1448,27 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
             Action.JumpRight -> jumpToStop(+1)
             Action.Space -> when {
                 reading.isNotEmpty() -> {
-                    if (romajiMode && selected < 0 && Romaji.finalizeTrailingN(reading)) {
-                        if (candidates.isNotEmpty() && candidates.all { it.consumed <= reading.length }) {
+                    if (romajiMode && selected < 0 && finalizeTrailingN()) {
+                        if (candidates.isNotEmpty() && candidatesFit() && candidates.all { it.consumed <= reading.length }) {
                             selected = 0
+                            bumpSeq()
                             showComposing()
                             renderCandidates()
                         } else {
                             refresh()
                         }
-                    } else if (candidates.isNotEmpty()) {
+                    } else if (candidates.isNotEmpty() && candidatesFit()) {
                         val alreadyLiveTop = liveMode && !liveHoldKana && !cursorSliding && selected < 0 &&
                             candidates.size > 1 && liveCandidate != null &&
                             candidates[0].surface == liveCandidate!!.surface && candidates[0].consumed == liveCandidate!!.consumed
                         selected = if (alreadyLiveTop) 1 else (selected + 1) % candidates.size
+                        // the list stays put while it is being picked from: a late result for this reading (Space
+                        // starts no conversion, so it would pass) swapped it under the selection, and ⏎ committed the
+                        // word at the same place in the new list, not the one on screen
+                        bumpSeq()
                         showComposing(); renderCandidates()
                     }
+                    // else: the bar still holds the list of the reading before the last edit; its own comes shortly
                 }
                 else -> { ic.commitText(" ", 1); learner.corrections.typed(" ") }
             }
@@ -1468,7 +1493,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
             Action.Left -> moveCursor(-1)
             Action.Right -> moveCursor(+1)
             Action.Mode -> {
-                if (reading.isNotEmpty()) { if (selected >= 0) commitCandidate(selected) else commitCurrent() }
+                commitComposition()
                 mode = if (mode == Mode.KANA) Mode.ALPHA else Mode.KANA
                 applyMode()
             }
@@ -1481,28 +1506,28 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
                 else if (at > 0) { setMissedMa(missedMa + at); liveHoldKana = false; refresh() }
             }
             Action.ToNumber -> {
-                if (reading.isNotEmpty()) { if (selected >= 0) commitCandidate(selected) else commitCurrent() }
+                commitComposition()
                 mode = Mode.NUMBER; applyMode()
             }
             Action.Shift -> Unit
             Action.Emoji -> {
-                if (reading.isNotEmpty()) { if (selected >= 0) commitCandidate(selected) else commitCurrent() }
+                commitComposition()
                 showEmoji(true)
             }
             Action.Report -> onBadButton()
             Action.Settings -> {
-                if (reading.isNotEmpty()) { if (selected >= 0) commitCandidate(selected) else commitCurrent() }
+                commitComposition()
                 startActivity(android.content.Intent(this, SettingsActivity::class.java).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
             }
             // the globe key swaps the Japanese and English keyboards (switching to another IME
             // is still available from the system's globe button in the navigation bar)
             Action.Globe -> {
-                if (reading.isNotEmpty()) { if (selected >= 0) commitCandidate(selected) else commitCurrent() }
+                commitComposition()
                 mode = if (mode == Mode.KANA) Mode.ALPHA else Mode.KANA
                 applyMode()
             }
             Action.ToAlpha -> {
-                if (reading.isNotEmpty()) { if (selected >= 0) commitCandidate(selected) else commitCurrent() }
+                commitComposition()
                 mode = Mode.ALPHA
                 applyMode()
             }
@@ -1571,7 +1596,16 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
             val url = if (newSelStart == newSelEnd) urlContext() else null
             if (url != null) {
                 // other next words still in the bar (a link pasted after a commit) give way to it
-                if (candidates.firstOrNull()?.surface != Converter.urlNextWord(url)) clearNextWords()
+                if (candidates.firstOrNull()?.surface != Converter.urlNextWord(url)) {
+                    clearNextWords()
+                    // the English keyboard's own suggestions / glide alternatives are no composition either, and would
+                    // make showNextWords bail out on a non-empty bar; reset its state so a later tap cannot act on them
+                    if (candidates.isNotEmpty() && reading.isEmpty()) {
+                        english.clearSuggestions()
+                        english.endGlide()
+                        if (candidates.isNotEmpty()) { bumpSeq(); candidates = emptyList(); renderCandidates() }
+                    }
+                }
                 showNextWords(url, forUrl = true)
             }
             // the user moved the cursor after the commit (not the commit's own echo): its next words no longer fit
@@ -1764,6 +1798,8 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         val ic = currentInputConnection ?: return
         main.removeCallbacks(rainbowTick)
         val r = reading.toString()
+        // never a pick that runs past the reading (a list from before the last edit): the substring below would throw
+        if (selected >= 0 && (candidates.getOrNull(selected)?.consumed ?: Int.MAX_VALUE) > r.length) selected = -1
         val useLiveDisplay = liveMode && !cursorSliding && !liveHoldKana
         val liveExact = liveCandidate != null && liveReading == r && liveSegLen == segLen
         val liveText = if (useLiveDisplay && selected < 0 && r.isNotEmpty()) {
@@ -1924,7 +1960,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
     }
 
     private fun moveBoundary(delta: Int) {
-        if (romajiMode) Romaji.finalizeTrailingN(reading)
+        if (romajiMode) finalizeTrailingN()
         val n = reading.length
         // like Gboard: before converting, the whole reading is one segment and ◀ shrinks it from the end;
         // while converting (space pressed), start from where the converter put the first boundary
@@ -1955,7 +1991,8 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         val sl = segLen
         val ctx = if (privateField) "" else compositionContext
         val useZenz = Prefs.zenzEnabled(this)
-        Engine.converter?.let { it.config = it.config.copy(zenzSlipFixes = Prefs.wideSlips(this)) }
+        val wideSlips = Prefs.wideSlips(this)
+        Engine.converter?.updateConfig { it.copy(zenzSlipFixes = wideSlips) }
         val pendLen = if (romajiMode && sl == 0) Romaji.trailingAsciiLen(r) else 0
         if (pendLen > 0) {
             val head = r.substring(0, r.length - pendLen)
@@ -1964,6 +2001,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
                 clearLive()
                 showComposing()
                 candidates = if (pend == "n") listOf(Candidate("ん", 1, Candidate.Kind.KANA), Candidate("ン", 1, Candidate.Kind.KANA)) else emptyList()
+                candidatesFor = r
                 candidatesEngine = "ngram"
                 renderCandidates()
                 return
@@ -1984,13 +2022,15 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
                         listOf(Candidate(candQuery, candQuery.length, Candidate.Kind.KANA), Candidate(Kana.toKatakana(candQuery), candQuery.length, Candidate.Kind.KANA))
                     }
                     main.post {
-                        if (my == seq) { candidates = cands; candidatesEngine = engine; renderCandidates() }
+                        if (my == seq) { candidates = cands; candidatesFor = r; candidatesEngine = engine; renderCandidates() }
                     }
                 }
                 return
             }
             val prevLive = if (liveReading == head && liveSegLen == 0) liveCandidate else null
             if (pend != "n" && prevLive != null) {
+                // no new conversion: the head's list (set with prevLive) stays the bar for this reading, as before
+                candidatesFor = r
                 showComposing()
                 return
             }
@@ -2018,6 +2058,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
                 main.post {
                     if (my != seq) return@post
                     candidates = cands
+                    candidatesFor = r
                     candidatesEngine = engine
                     liveReading = head
                     liveCandidate = liveCand
@@ -2050,7 +2091,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
                     listOf(Candidate(r, r.length, Candidate.Kind.KANA), Candidate(Kana.toKatakana(r), r.length, Candidate.Kind.KANA))
                 }
                 main.post {
-                    if (my == seq) { candidates = cands; candidatesEngine = engine; renderCandidates() }
+                    if (my == seq) { candidates = cands; candidatesFor = r; candidatesEngine = engine; renderCandidates() }
                 }
             }
             return
@@ -2104,6 +2145,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
             main.post {
                 if (my != seq) return@post
                 candidates = cands
+                candidatesFor = r
                 candidatesEngine = engine
                 liveReading = r
                 liveCandidate = liveCand
@@ -2169,6 +2211,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
                     val changed = liveCand2?.surface != liveCandidate?.surface || splitLeft2 != liveSplitLeft || liveSegLen != sl ||
                         unsure2 != liveUnsure
                     candidates = cands2
+                    candidatesFor = r
                     candidatesEngine = "zenz"
                     liveReading = r
                     liveCandidate = liveCand2
@@ -2184,12 +2227,12 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         main.postDelayed(task, LIVE_ZENZ_DELAY_MS)
     }
 
-    private fun commitCurrent() {
+    private fun commitCurrent(finishing: Boolean = false) {
         if (romajiMode) Romaji.finalizeTrailingN(reading)
-        if (liveMode && !liveHoldKana) commitLive() else commitKana()
+        if (liveMode && !liveHoldKana) commitLive(finishing) else commitKana(finishing)
     }
 
-    private fun commitLive() {
+    private fun commitLive(finishing: Boolean = false) {
         val r = reading.toString()
         if (r.isEmpty()) return
         val sl = segLen
@@ -2199,20 +2242,20 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         if (pendLen > 0) {
             val head = r.substring(0, r.length - pendLen)
             val pend = r.substring(r.length - pendLen)
-            if (head.isEmpty()) { commitKana(); return }
+            if (head.isEmpty()) { commitKana(finishing); return }
             val conv = Engine.converter
             val ctx = if (privateField) "" else compositionContext
             val headCand = if (liveCandidate != null && liveReading == head && liveSegLen == 0) liveCandidate
             else if (conv == null) null
             else runCatching { Converter.pickLiveCandidate(conv.candidates(head, ctx), head.length) }.getOrNull()
             val headSurf = headCand?.surface ?: head
-            commit(Candidate(headSurf + pend, r.length, headCand?.kind ?: Candidate.Kind.WORD), rank = 0, via = "live")
+            commit(Candidate(headSurf + pend, r.length, headCand?.kind ?: Candidate.Kind.WORD), rank = 0, via = "live", finishing = finishing)
             return
         }
         val live = liveCandidate
         if (live != null && liveReading == r && liveSegLen == sl) {
             val rank = candidates.indexOf(live).let { if (it >= 0) it else 0 }
-            commit(live, rank = rank, via = "live")
+            commit(live, rank = rank, via = "live", finishing = finishing)
             return
         }
         val conv = Engine.converter
@@ -2221,28 +2264,46 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
             if (sl in 1 until r.length) conv.liveSplit(r, sl, context = ctx).let { it.joined ?: it.candidates.firstOrNull() }
             else Converter.pickLiveCandidate(conv.candidates(r, ctx), r.length)
         }.getOrNull()
-        if (c != null) commit(c, rank = 0, via = "live") else commitKana()
+        if (c != null) commit(c, rank = 0, via = "live", finishing = finishing) else commitKana(finishing)
     }
 
-    private fun commitKana() {
+    private fun commitKana(finishing: Boolean = false) {
         val r = reading.toString()
-        commit(Candidate(r, r.length, Candidate.Kind.KANA), rank = -1, via = "kana")
+        commit(Candidate(r, r.length, Candidate.Kind.KANA), rank = -1, via = "kana", finishing = finishing)
     }
 
     /** [via]: "tap" (tapped in the bar or the panel) or "select" (picked with the cursor, committed by a key). */
-    private fun commitCandidate(i: Int, via: String = "select") {
+    private fun commitCandidate(i: Int, via: String = "select", finishing: Boolean = false) {
         if (english.glideMode) { english.replaceGlide(i); return }
         if (english.typeSuggest) { english.acceptSuggestion(i); return }
         val c = candidates.getOrNull(i) ?: return
+        // tapped / picked in a list kept from before the last edit (its own still on the worker): not for this reading
+        if (reading.isNotEmpty() && (!candidatesFit() || c.consumed > reading.length)) return
         if (romajiMode && c.consumed == reading.length) Romaji.finalizeTrailingN(reading)
-        commit(c, rank = i, via = via)
+        commit(c, rank = i, via = via, finishing = finishing)
+    }
+
+    /**
+     * Ends the composition before the keyboard turns to something else (another layout, the emoji panel, settings, the
+     * input view closing): a candidate picked with Space is what the field shows, so that, and when it covers only the
+     * start of the reading the rest too, as the kana it is shown as (left composing, the other layout's next text
+     * would write over it while [reading] still held it); else the reading as [commitCurrent] does.
+     */
+    private fun commitComposition(finishing: Boolean = false) {
+        if (reading.isEmpty()) return
+        if (selected in candidates.indices) {
+            commitCandidate(selected, finishing = finishing)
+            if (reading.isNotEmpty()) commitKana(finishing)
+        } else commitCurrent(finishing)
     }
 
     /**
      * [via] is logged: "tap" / "select" ([commitCandidate]), "live" (what the live conversion showed, by ⏎ or another
      * key: in the ◀ bar its [rank] is where the joined sentence stands there) or "kana" (the reading as typed, rank -1).
+     * [finishing]: the input view is closing; everything stays but the work that only prepares the next bar (the
+     * conversion of what is left, the next words), which would run on the worker while the view goes away.
      */
-    private fun commit(c: Candidate, rank: Int, via: String) {
+    private fun commit(c: Candidate, rank: Int, via: String, finishing: Boolean = false) {
         flushComposeDelete()
         val ic = currentInputConnection ?: return
         val full = reading.toString()
@@ -2341,7 +2402,9 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         if (reading.isNotEmpty()) captureContext()
         keyboard.composing = reading.isNotEmpty()
         if (reading.isEmpty()) { learner.compositionDone(entry); clearTouches() }
-        if (reading.isNotEmpty()) refresh() else {
+        if (finishing) {
+            candidates = emptyList(); bumpSeq(); renderCandidates()
+        } else if (reading.isNotEmpty()) refresh() else {
             // what the bar offers next follows the text up to and including this commit
             val after = (compositionContext + c.surface).takeLast(URL_CONTEXT)
             candidates = emptyList(); bumpSeq(); renderCandidates()

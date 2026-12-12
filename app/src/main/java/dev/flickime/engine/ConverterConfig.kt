@@ -255,6 +255,26 @@ data class ConverterConfig(
      * times (0 = off). A pick repeated this often is already the n-gram top, and zenz rarely overrides it.
      */
     val liveZenzSkipPicks: Int = 3,
+    /**
+     * The whole reading in kana and in katakana come no later than this place in the list (0-based; Int.MAX_VALUE =
+     * where the slot plan puts them, at the end), from [kanaAtMinLen] kana on ([Converter.kanaForward]); not in the
+     * left half's list of the ◀ bar (partial commits there lost a row each on 12/04 and 12/08 dev).
+     * With live conversion ⏎ commits the conversion, so plain kana is a tap in the bar (ConvEval EVAL_KANA_BAR=1).
+     * Logs, zenz on (12/04 dev / test, 12/08 dev / test, 12/09 test): plain-kana answers visible in the bar
+     * 95.0 / 95.7 / 96.4 / 95.7 / 93.3% -> 98.2 / 95.7 / 98.0 / 97.7 / 97.8% at 4 (all in the first six), conversions
+     * visible +0 / +0 / +2 / +1 / +0 rows, partial commits -1 row (12/08 test); first places unchanged. At 3: kana
+     * 99.1 / 98.9 / 99.3 / 99.2 / 97.8%, but conversions -2 / -3 / 0 / -1 / 0 and partial commits -2 / 0 / -2 / -2 / 0
+     * rows; at 5 kana visible less than at 4.
+     */
+    val kanaAt: Int = 4,
+    val kanaAtMinLen: Int = 1,
+    /**
+     * A dictionary word in capitals that en.tsv writes with small letters too: en.tsv's spelling takes its place and the
+     * capitals follow it (CHROME -> Chrome, CHROME). Logs (zenz on, 12/04 / 12/08 / 12/09): replacing the capitals
+     * outright lost a partial commit written in capitals (12/08 test), and also moving capitals after an all-lowercase
+     * en.tsv word (NEWS after news) lost 2 first places (12/04 dev, 12/08 dev); neither is done.
+     */
+    val capsToEnglish: Boolean = true,
 ) {
     companion object {
         /** [splitJoinedAt]: the joined sentence after all of the left half's candidates (1.47). */
@@ -343,6 +363,9 @@ data class ConverterConfig(
                 punctPredictions = env("EVAL_PUNCT")?.let { it == "1" } ?: d.punctPredictions,
                 splitJoinedAt = env("EVAL_SPLIT_JOINED_AT")?.toInt() ?: JOINED_AFTER_LEFT,
                 liveZenzSkipPicks = d.liveZenzSkipPicks,
+                kanaAt = env("EVAL_KANA_AT")?.toInt() ?: d.kanaAt,
+                kanaAtMinLen = env("EVAL_KANA_MIN_LEN")?.toInt() ?: d.kanaAtMinLen,
+                capsToEnglish = env("EVAL_CAPS")?.let { it == "1" } ?: d.capsToEnglish,
             )
         }
     }

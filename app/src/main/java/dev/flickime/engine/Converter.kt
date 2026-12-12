@@ -19,9 +19,10 @@ class Converter(
      * that for its two settings (wide slip repairs, particles as next words), tests and the eval harness for their
      * experiments. Each knob is read through a private alias of the same name below.
      */
-    var config: ConverterConfig = config
+    @Volatile var config: ConverterConfig = config
         set(v) {
             val old = field
+            if (old == v) return
             field = v
             // what is cached was converted with the old values: a new LM weight changes every conversion, and a slip
             // verdict made with the switch the other way must not stand (it is not part of the key)
@@ -29,6 +30,17 @@ class Converter(
                 cache.clear(); zenzCache.clear(); zenzAllOrder.clear(); zenzSlipCache.clear(); slipCache.clear(); slipListCache.clear()
             } else if (old.zenzSlipFixes != v.zenzSlipFixes) synchronized(this) { zenzSlipCache.clear() }
         }
+
+    private val configLock = Any()
+
+    /**
+     * Changes [config] from what it is now, under one lock: the app's threads (a setting read on each key, zenz turned
+     * on when its model is loaded) each copy the value, and a plain read-copy-write lost the other's change (zenzGenerate
+     * dropped until the next load).
+     */
+    fun updateConfig(change: (ConverterConfig) -> ConverterConfig) {
+        synchronized(configLock) { config = change(config) }
+    }
 
     private val numbers get() = config.numbers
     private val numberCost get() = config.numberCost
@@ -1127,6 +1139,9 @@ class Converter(
     private val reconvertFrom get() = config.reconvertFrom
     private val reconvertPerWord get() = config.reconvertPerWord
     private val reconvertTake get() = config.reconvertTake
+    private val kanaAt get() = config.kanaAt
+    private val kanaAtMinLen get() = config.kanaAtMinLen
+    private val capsToEnglish get() = config.capsToEnglish
     private val reconvertZenz get() = config.reconvertZenz
 
     private fun reconversions(reading: String, sens: List<Sentence>, left: Left? = null): List<Sentence> {
@@ -1768,8 +1783,10 @@ class Converter(
         val out = arrayOfNulls<Candidate>(list.size)
         // zenz confidence: when the leading sentence has a zenz score, a whole-reading history pick
         // that zenz strongly disfavors in this context keeps its natural rank instead of jumping first
+        // (a sentence en.tsv respelled, CHROME -> Chrome, is found by its capitals)
         val leadZenz = if (reorderZenzGap > 0f && list.isNotEmpty() && list[0].source == S.FIRST_SENTENCE)
-            ranked.firstOrNull { it.surface == list[0].surface }?.takeIf { !it.zenz.isNaN() }?.zenz else null
+            (ranked.firstOrNull { it.surface == list[0].surface } ?: ranked.firstOrNull { it.surface == list[0].surface.uppercase() })
+                ?.takeIf { !it.zenz.isNaN() }?.zenz else null
         val zenzBySurface = if (leadZenz != null) HashMap<String, Float>(ranked.size * 2).apply {
             for (s in ranked) if (!s.zenz.isNaN()) putIfAbsent(s.surface, s.zenz)
         } else null
@@ -1809,7 +1826,7 @@ class Converter(
      * A bucket that appears in several slots continues where it stopped (the dictionary predictions come once,
      * at the first of their slots that is reached). Every candidate keeps its [Candidate.source].
      */
-    fun candidates(reading: String, context: String = "", limit: Int = 200): List<Candidate> {
+    fun candidates(reading: String, context: String = "", limit: Int = 200, kanaUp: Boolean = true): List<Candidate> {
         val n = reading.length
         if (n == 0) return emptyList()
         val out = LinkedHashMap<Pair<String, Int>, Candidate>()
@@ -2118,18 +2135,31 @@ class Converter(
         // ---- 3. assembly
         val iters = HashMap<Candidate.Source, Iterator<Candidate>>()
         val handedOut = HashMap<Candidate.Source, Int>()
+        // a word in capitals that en.tsv writes with small letters too (CHROME from the dictionary, Chrome in en.tsv):
+        // en.tsv's way takes its place
+        val caps = if (capsToEnglish) capitalDuplicates(english[reading].orEmpty()) else null
         for (slot in plan) {
             if (slot.ifTaken != null && (handedOut[slot.ifTaken] ?: 0) == 0) continue
             val it = iters.getOrPut(slot.source) { buckets.getValue(slot.source).iterator() }
             var taken = 0
             while (taken < slot.take && it.hasNext()) {
-                val c = it.next(); taken++
+                var c = it.next(); taken++
                 handedOut[slot.source] = (handedOut[slot.source] ?: 0) + 1
-                if (out.size < limit && !c.surface.any { ch -> ch == '゙' || ch == '゚' || ch == '゜' && c.surface.length > 1 } &&
-                    out.putIfAbsent(c.surface to c.consumed, c) == null) c.source = slot.source
+                // not a spelling the user picked or registered (CHROME on purpose); the capitals stay right after it
+                // (dropping them lost a partial commit written in capitals on 12/08 test)
+                val enSpelling = if (caps != null && c.consumed == n) caps[c.surface] else null
+                var after: Candidate? = null
+                if (enSpelling != null && history.count(reading, c.surface) == 0 && userDict.lookup(reading).none { it.surface == c.surface }) {
+                    val segs = c.segments
+                    if (segs == null || segs.size == 1) { after = c; c = c.copy(surface = enSpelling, segments = segs?.let { listOf(n to enSpelling) }) }
+                }
+                for (x in listOfNotNull(c, after)) {
+                    if (out.size < limit && !x.surface.any { ch -> ch == '゙' || ch == '゚' || ch == '゜' && x.surface.length > 1 } &&
+                        out.putIfAbsent(x.surface to x.consumed, x) == null) x.source = slot.source
+                }
             }
         }
-        val res = reorder(out.values.toList(), reading, ranked)
+        val res = reorder(out.values.toList(), reading, ranked).let { if (kanaUp) kanaForward(it, reading, kata) else it }
         if (tail.isEmpty()) return res
         val tailed = ArrayList<Candidate>(res.size + tail.size)
         tailed.addAll(res)
@@ -2143,6 +2173,43 @@ class Converter(
             }
         }
         return tailed
+    }
+
+    /**
+     * The whole reading in kana and in katakana moved up to place [kanaAt] (0-based) when they stand further down
+     * (from [kanaAtMinLen] kana): behind the reconversions, the exact words and the predictions they could be 10-35th
+     * on a long reading, where a name or a word the dictionary lacks is often wanted as typed.
+     */
+    private fun kanaForward(list: List<Candidate>, reading: String, kata: String): List<Candidate> {
+        val n = reading.length
+        if (kanaAt < 0 || kanaAt >= list.size || n < kanaAtMinLen) return list
+        // the hiragana first (the katakana may come earlier, as a dictionary word)
+        val late = list.withIndex().filter { (i, c) -> i > kanaAt && c.consumed == n && (c.surface == reading || c.surface == kata) }
+            .sortedBy { if (it.value.surface == reading) 0 else 1 }
+        if (late.isEmpty()) return list
+        val moved = ArrayList<Candidate>(list.size)
+        val skip = late.map { it.index }.toHashSet()
+        for ((i, c) in list.withIndex()) {
+            if (i == kanaAt) late.forEach { moved.add(it.value) }
+            if (i !in skip) moved.add(c)
+        }
+        return moved
+    }
+
+    /**
+     * The words of [en] (en.tsv for one reading) that mix capitals and small letters, by their spelling in capitals
+     * (CHROME -> Chrome): three or more ASCII letters, and not when en.tsv writes the capitals itself (LINE). An
+     * all-lowercase word is no evidence (NEWS / news): moving the capitals after it lost 2 first places on the logs.
+     */
+    private fun capitalDuplicates(en: List<String>): Map<String, String>? {
+        if (en.isEmpty()) return null
+        var out: HashMap<String, String>? = null
+        for (w in en) {
+            val up = w.uppercase()
+            if (up == w || up in en || w.none { it.isUpperCase() } || up.count { it in 'A'..'Z' } < 3 || up.any { it.code >= 128 }) continue
+            (out ?: HashMap<String, String>().also { out = it }).putIfAbsent(up, w)
+        }
+        return out
     }
 
     /** [conv] with its one-kana words left in kana (a particle turned into a single kanji), or null. */
@@ -2550,7 +2617,9 @@ class Converter(
         val k = splitAt.coerceIn(1, n - 1)
         val left = reading.substring(0, k)
         val right = reading.substring(k)
-        val leftCands = candidates(left, context)
+        // the left half's kana stays where the plan puts it: moved up, it pushed partial commits out (12/04 / 12/08 dev
+        // -1 row each)
+        val leftCands = candidates(left, context, kanaUp = false)
         val leftLead = pickLiveCandidate(leftCands, left.length)
         val leftSurface = leftLead?.surface ?: left
         val leftSegs = leftLead?.segments ?: listOf(k to leftSurface)

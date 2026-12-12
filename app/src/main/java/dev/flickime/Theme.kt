@@ -456,7 +456,7 @@ object BackgroundImage {
         val f = file(c)
         val stamp = if (f.exists()) f.lastModified() * 31 + f.length() else 0L
         cached?.let { (k, b) -> if (k == stamp) return b }
-        val b = if (stamp == 0L) null else BitmapFactory.decodeFile(f.path)
+        val b = if (stamp == 0L) null else decodeSafe(f.path)
         cached = stamp to b
         return b
     }
@@ -480,16 +480,39 @@ object BackgroundImage {
 
     fun clear(c: Context) { file(c).delete(); Prefs.touchBackground(c) }
 
-    /** Decodes [bytes] (any size), scales to at most the screen width, saves as JPEG. */
+    /** Most pixels a saved picture may have; above this a drawn bitmap can hit the hardware-rendering limit. */
+    private const val MAX_PIXELS = 12_000_000
+
+    /** Loads a saved picture without trusting its size (an older version saved tall ones unbounded). */
+    private fun decodeSafe(path: String): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(path, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        var sample = 1
+        while ((bounds.outWidth.toLong() / sample) * (bounds.outHeight / sample) > MAX_PIXELS) sample *= 2
+        return runCatching {
+            BitmapFactory.decodeFile(path, BitmapFactory.Options().apply { inSampleSize = sample })
+        }.getOrNull()
+    }
+
+    /** Decodes [bytes] (any size), scales to at most the screen width, caps the height, saves as JPEG. */
     fun save(c: Context, bytes: ByteArray): Boolean {
-        val maxW = c.resources.displayMetrics.widthPixels.coerceAtLeast(720)
+        val dm = c.resources.displayMetrics
+        val maxW = dm.widthPixels.coerceAtLeast(720)
+        val maxH = (dm.heightPixels * 2).coerceAtLeast(maxW)
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-        if (bounds.outWidth <= 0) return false
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return false
+        // Sample by the final scale (width fit), and by total pixels so a very tall picture stays small to decode.
         var sample = 1
         while (bounds.outWidth / (sample * 2) >= maxW) sample *= 2
-        val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample }) ?: return false
-        val scaled = if (bmp.width > maxW) Bitmap.createScaledBitmap(bmp, maxW, bmp.height * maxW / bmp.width, true) else bmp
+        while ((bounds.outWidth.toLong() / sample) * (bounds.outHeight / sample) > MAX_PIXELS) sample *= 2
+        val bmp = runCatching {
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
+        }.getOrNull() ?: return false
+        var scaled = if (bmp.width > maxW) Bitmap.createScaledBitmap(bmp, maxW, bmp.height * maxW / bmp.width, true) else bmp
+        // Keep the top part of a very tall picture (aspect ratio kept).
+        if (scaled.height > maxH) scaled = Bitmap.createBitmap(scaled, 0, 0, scaled.width, maxH)
         val buf = java.io.ByteArrayOutputStream()
         scaled.compress(Bitmap.CompressFormat.JPEG, 90, buf)
         atomicWrite(file(c), buf.toByteArray())

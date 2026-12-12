@@ -62,6 +62,47 @@ class ConverterTest {
         assertTrue(conv.candidates("あした").none { it.kind == Candidate.Kind.ENGLISH && it.consumed == 3 })
     }
 
+    /** The reading as typed, in hiragana and in katakana, is no further down than [ConverterConfig.kanaAt] (+1). */
+    @Test fun kanaComesEarly() {
+        val at = conv.config.kanaAt
+        assertEquals(4, at)
+        for (r in listOf("きょうはとてもいいてんきですね", "たなかさんはきのうくるまでいった", "かい", "ぐーぐる")) {
+            val cands = conv.candidates(r)
+            val hira = cands.indexOfFirst { it.consumed == r.length && it.surface == r }
+            val kata = cands.indexOfFirst { it.consumed == r.length && it.surface == Kana.toKatakana(r) }
+            assertTrue("$r: ${cands.take(8).map { it.surface }}", hira in 0..at)
+            assertTrue("$r: ${cands.take(8).map { it.surface }}", kata in 0..at + 1)
+        }
+        val keep = conv.config
+        try {
+            // the first places are left as they were
+            conv.config = conv.config.copy(kanaAt = Int.MAX_VALUE)
+            val before = conv.candidates("きょうはとてもいいてんきですね").take(at)
+            conv.config = keep
+            assertEquals(before, conv.candidates("きょうはとてもいいてんきですね").take(at))
+        } finally { conv.config = keep }
+    }
+
+    /** A dictionary word in capitals that en.tsv spells with small letters: Chrome takes CHROME's place, CHROME follows; NEWS stays. */
+    @Test fun capitalDuplicates() {
+        fun all(r: String) = conv.candidates(r).filter { it.consumed == r.length }.map { it.surface }
+        val chrome = all("くろーむ")
+        assertTrue(chrome.toString(), "Chrome" in chrome)
+        assertTrue(chrome.indexOf("Chrome") <= 1)
+        // the capitals stay reachable, right after it
+        assertEquals(chrome.toString(), chrome.indexOf("Chrome") + 1, chrome.indexOf("CHROME"))
+        // en.tsv writes it in capitals itself: left alone
+        assertTrue("LINE" in all("らいん"))
+        val news = all("にゅーす")
+        val keep = conv.config
+        try {
+            conv.config = conv.config.copy(capsToEnglish = false)
+            assertTrue("CHROME" in all("くろーむ"))
+            // en.tsv has it only in small letters (news): no evidence against the capitals, the list is as without
+            assertEquals(all("にゅーす"), news)
+        } finally { conv.config = keep }
+    }
+
     /** en.tsv from 12/11: proper nouns keep their capitals, newer service words, and no English on everyday readings. */
     @Test fun englishTable() {
         // a word the dictionary also has (GitHub from NEologd) is listed once, under the dictionary's kind

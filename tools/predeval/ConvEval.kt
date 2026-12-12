@@ -81,6 +81,9 @@ object ConvEval {
         var n = 0; var kana = 0; var top1 = 0; var vis = 0; var miss = 0; var rr = 0.0; var taps = 0; var barN = 0; var ms = 0L
         /** partial commits (only the first word of what was typed was committed): how many, how many in the bar */
         var part = 0; var partVis = 0
+        /** EVAL_KANA_BAR: answers that are the reading, also looked up in the bar (with live conversion Enter commits the
+         *  conversion, so plain kana is a tap): how many, first, on screen, in the first six */
+        var kN = 0; var kTop1 = 0; var kVis = 0; var kIn6 = 0
         /** the same in the bar ◀ shows ([shownSplit]): in it, in either bar, only in it, and the ◀ presses those took */
         var partSplit = 0; var partAny = 0; var partSplitOnly = 0; var partMoves = 0
         /** unsure marks ([Converter.unsureSpans]) on the first candidate of whole-reading conversions: how many were
@@ -102,6 +105,7 @@ object ConvEval {
             (if (part > 0) " | part n=$part vis=${"%.1f".format(100.0 * partVis / part)}%" +
                 (if (splitBar) " split=${"%.1f".format(100.0 * partSplit / part)}% any=${"%.1f".format(100.0 * partAny / part)}%" +
                     " moves=${"%.1f".format(partMoves.toDouble() / maxOf(partSplitOnly, 1))}" else "") else "") +
+            (if (kN > 0) " | kana n=$kN top1=${q(kTop1, kN)} vis=${q(kVis, kN)} in6=${q(kIn6, kN)}" else "") +
             (if (uN > 0) " | unsure n=$uN marked=${q(uMarked, uN)} prec=${q(uHit, uMarked)} rec=${q(uHit, uWrong)} loc=${q(uLoc, uHit)}" else "")
         private fun q(a: Int, b: Int) = "%.1f%%".format(100.0 * a / maxOf(b, 1))
         private fun p(a: Int) = "%.1f%%".format(100.0 * a / maxOf(n, 1))
@@ -113,6 +117,9 @@ object ConvEval {
      * after ◀ has moved the boundary to its end, and that bar is not the one [typed] shows.
      */
     val splitBar = (System.getenv("EVAL_SPLIT_BAR") ?: "1") != "0"
+
+    /** Answers that are the reading are also looked up in the bar ([Score.kN]); one= still counts them as Enter. */
+    val kanaBar = System.getenv("EVAL_KANA_BAR") == "1"
 
     /**
      * The bar of live conversion once ◀ has moved the boundary of [typed] to [k] and zenz has ranked both halves
@@ -142,7 +149,27 @@ object ConvEval {
     fun score(s: Score, conv: Converter, id: String, reading: String, ctx: String, answers: Collection<String>, typed: String = reading): List<Candidate>? {
         val partial = typed.length > reading.length && typed.startsWith(reading)
         // wanted exactly what was typed (all hiragana): Enter commits it, whatever the bar shows
-        if (!partial && reading in answers) { s.kana++; s.taps += 1; s.detail.append("$id\t$reading\t$reading\tenter\n"); return null }
+        if (!partial && reading in answers) {
+            s.kana++; s.taps += 1
+            var note = "enter"
+            var plain: List<Candidate>? = null
+            if (kanaBar) {
+                // the list the replay learner would build itself (before zenz ranks the reading), so learning and every
+                // other number stay as without EVAL_KANA_BAR
+                plain = conv.candidates(reading, ctx)
+                val cands = shown(conv, reading, ctx)
+                val ki = cands.indexOfFirst { it.consumed == reading.length && it.surface == reading }
+                val kb = visibleCount(cands)
+                s.kN++
+                if (ki == 0) s.kTop1++
+                if (ki in 0 until kb) s.kVis++
+                if (ki in 0 until 6) s.kIn6++
+                note = "enter\tkana=${if (ki < 0) "-" else (ki + 1).toString()}/$kb"
+            }
+            s.detail.append("$id\t$reading\t$reading\t$note\n")
+            // (the learner looks up only readings of up to 40 kana)
+            return plain?.takeIf { reading.length <= 40 }
+        }
         val t0 = System.nanoTime()
         val cands = shown(conv, if (partial) typed else reading, ctx)
         s.ms += (System.nanoTime() - t0) / 1_000_000
