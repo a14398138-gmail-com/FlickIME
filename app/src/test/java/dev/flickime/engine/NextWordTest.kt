@@ -116,8 +116,23 @@ class NextWordTest {
         assertEquals(null, Converter.urlNextWord("https://x.com/user/status/12345 "))
         assertEquals(null, Converter.urlNextWord("https://x.com/user/status/12345\n"))
         assertEquals(null, Converter.urlNextWord("https://box.com/user/status/12345"))
+        // only a post: not a photo of it, the home page or a profile
+        assertEquals(null, Converter.urlNextWord("https://x.com/user/status/12345/photo/1"))
+        assertEquals(null, Converter.urlNextWord("https://x.com/home"))
+        assertEquals(null, Converter.urlNextWord("https://x.com/user"))
+        assertEquals("/quotes", Converter.urlNextWord("https://x.com/i/web/status/12345"))
+        // a query is deleted before /quotes is written (…/12345?s=20/quotes would open the post)
+        assertEquals("/quotes", Converter.urlNextWord("https://x.com/user/status/12345?s=46&t=abc"))
+        assertEquals(11, Converter.urlQueryLength("https://x.com/user/status/12345?s=46&t=abc"))
+        assertEquals(0, Converter.urlQueryLength("https://x.com/user/status/12345"))
+        assertEquals("quotes", Converter.urlNextWord("https://x.com/user/status/12345/?s=20"))
         assertTrue(conv.nextWords("https://x.com/user/status/12345/quotes").none { it.surface.endsWith("quotes") })
         assertTrue(conv.nextWords("https://example.com/foo").isEmpty())
+
+        // removed from the bar once (long press blocks it): not offered again, after a trailing / either
+        val removed = freshConv().also { it.history.block("/quotes", "/quotes") }
+        assertTrue(removed.nextWords("https://x.com/user/status/12345").none { it.surface.endsWith("quotes") })
+        assertTrue(removed.nextWords("https://x.com/user/status/12345/").none { it.surface.endsWith("quotes") })
 
         val c = conv.nextWords("https://x.com/user/status/12345").first()
         assertEquals(Candidate.Kind.PREDICTION, c.kind)

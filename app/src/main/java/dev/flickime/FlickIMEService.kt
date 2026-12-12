@@ -755,7 +755,11 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
             orientation = LinearLayout.HORIZONTAL
             if (theme.glass) setPadding(0, (4 * dp).toInt(), 0, 0)
         }
-        candRow = BarRows(this).apply { rows = barRows() }
+        candRow = BarRows(this).apply {
+            rows = barRows()
+            // after each layout the bar's positions are real: what is on screen now (pred_seen_len)
+            addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> noteSeenOnScreen() }
+        }
         candScroll = SwipeHorizontalScrollView(this).apply {
             suppress = { bin.dragging != null }
             // several rows wrap at the bar's width instead of scrolling
@@ -959,14 +963,66 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         if (!::candScroll.isInitialized || candScroll.width == 0) return 0
         val left = candScroll.scrollX
         val right = left + candScroll.width
-        var n = 0
-        for (tv in barViews) {
-            if (tv.visibility != View.VISIBLE || tv.width == 0) continue
-            val seen = minOf(tv.right, right) - maxOf(tv.left, left)
-            if ((tv.left >= left && tv.right <= right) || seen >= 48 * dp) n++
-        }
-        return n
+        return barViews.count { onScreen(it, left, right) }
     }
+
+    private fun onScreen(tv: View, left: Int, right: Int): Boolean {
+        if (tv.visibility != View.VISIBLE || tv.width == 0) return false
+        val seen = minOf(tv.right, right) - maxOf(tv.left, left)
+        return (tv.left >= left && tv.right <= right) || seen >= 48 * dp
+    }
+
+    // ---- notes on the composition's bars for its commit lines (cleared with [clearTouches]) ----
+    /** The reading state (reading / segment) of the last bar drawn, its first candidate, and the one of the state before. */
+    private var barTopState = ""
+    private var barTop: String? = null
+    private var prevBarTop: String? = null
+    /**
+     * surface -> the shortest reading it was on screen at (pred_seen_len). One that is not a prefix of the reading now
+     * is from before a ⌫ / edit and gives way.
+     */
+    private val seenAt = HashMap<String, String>()
+    /** The last whole-reading zenz rerank on the worker (the ◀ halves are not timed): its reading and how long it took (zenz_ms). */
+    private class ZenzTime(val reading: String, val ms: Long)
+    @Volatile private var zenzTime: ZenzTime? = null
+
+    private fun clearBarNotes() {
+        barTopState = ""; barTop = null; prevBarTop = null; seenAt.clear(); zenzTime = null
+    }
+
+    /** [renderCandidates]: the first candidate per reading state; a new list for the same state (zenz) replaces it. */
+    private fun noteBarTop() {
+        if (reading.isEmpty() || !candidatesFit() || candidates.isEmpty()) return
+        val state = "$candidatesFor/$segLen"
+        if (state != barTopState) { prevBarTop = barTop; barTopState = state }
+        barTop = candidates[0].surface
+    }
+
+    /** The bar was laid out: the candidates on screen were seen at this reading. */
+    private fun noteSeenOnScreen() {
+        if (reading.isEmpty() || !candidatesFit() || !::candScroll.isInitialized || candScroll.width == 0) return
+        val r = reading.toString()
+        val left = candScroll.scrollX
+        val right = left + candScroll.width
+        for (i in barViews.indices) {
+            val c = candidates.getOrNull(i) ?: break
+            val tv = barViews[i]
+            if (!onScreen(tv, left, right) || !c.surface.contentEquals(tv.text)) continue
+            val old = seenAt[c.surface]
+            if (old == null || !r.startsWith(old)) seenAt[c.surface] = r
+        }
+    }
+
+    /** Worker: a whole-reading zenz rerank of [r] started at [t0] (uptime ms) and finished for the current keystroke. */
+    private fun noteZenzTime(r: String, t0: Long) {
+        zenzTime = ZenzTime(r, android.os.SystemClock.uptimeMillis() - t0)
+    }
+
+    /**
+     * The experiments in effect, logged as `ab` with each commit (flags joined with ","). kfl: plain kana first on
+     * long readings ([Prefs.kanaFirstLong]) as the converter has it, so 1 only with the live conversion on.
+     */
+    private fun abFlags(): String = "kfl=" + (if (Engine.converter?.config?.kanaFirstLong == true) 1 else 0)
 
     // ---- drag a candidate to the bin ----
     private val bin = CandidateBin { removeCandidate(it) }
@@ -1084,8 +1140,8 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
     override fun onKeyTouch(dx: Float, dy: Float, dir: Int) {
         pendingTouch = "${Math.round(dx * 100)},${Math.round(dy * 100)},$dir"
     }
-    /** The composition is over (committed whole, dropped or reset): its touches and its log id go. */
-    private fun clearTouches() { touchLog.setLength(0); touchKeys = 0; logIds.endComposition() }
+    /** The composition is over (committed whole, dropped or reset): its touches, its log id and its bar notes go. */
+    private fun clearTouches() { touchLog.setLength(0); touchKeys = 0; logIds.endComposition(); clearBarNotes() }
 
     private var bsBefore: String? = null
     private var bsDeleted = StringBuilder()
@@ -1986,13 +2042,20 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
             showComposing()
             candidates = emptyList()
             renderCandidates()
+            // ⌫ took the whole reading: what its bars showed says nothing about the next one
+            clearBarNotes()
             return
         }
         val sl = segLen
         val ctx = if (privateField) "" else compositionContext
         val useZenz = Prefs.zenzEnabled(this)
         val wideSlips = Prefs.wideSlips(this)
-        Engine.converter?.updateConfig { it.copy(zenzSlipFixes = wideSlips) }
+        // the kana-first A/B only changes the live conversion (⏎ commits the first candidate)
+        val kanaFirst = liveMode && Prefs.kanaFirstLongOn(this)
+        Engine.converter?.let { conv ->
+            if (conv.config.zenzSlipFixes != wideSlips || conv.config.kanaFirstLong != kanaFirst)
+                conv.updateConfig { it.copy(zenzSlipFixes = wideSlips, kanaFirstLong = kanaFirst) }
+        }
         val pendLen = if (romajiMode && sl == 0) Romaji.trailingAsciiLen(r) else 0
         if (pendLen > 0) {
             val head = r.substring(0, r.length - pendLen)
@@ -2080,8 +2143,10 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
                     // zenz ranks the sentences before anything is shown (no n-gram first, no swap later)
                     if (sl == 0 && r.length >= 2 && conv.zenz != null && useZenz && !conv.zenzRanked(r, ctx)) {
                         if (my != seq) return@execute
+                        val t0 = android.os.SystemClock.uptimeMillis()
                         conv.zenzRerank(r, ctx)
                         if (my != seq) return@execute
+                        noteZenzTime(r, t0)
                     }
                     if (sl == 0 && conv.zenzRanked(r, ctx)) engine = "zenz"
                     (if (sl in 1..r.length) conv.segmentCandidates(r, sl, context = ctx) else conv.candidates(r, ctx))
@@ -2196,8 +2261,10 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
                         filtered2
                     } else {
                         if (!conv.shouldRunLiveZenz(r, ctx)) return@execute
+                        val t0 = android.os.SystemClock.uptimeMillis()
                         conv.zenzRerank(r, ctx)
                         if (my != seq || cursorSliding) return@execute
+                        noteZenzTime(r, t0)
                         val filtered2 = conv.candidates(r, ctx)
                             .filter { it.kind != Candidate.Kind.SYMBOL || !isEmojiLike(it.surface) || drawable(it.surface) }
                         liveCand2 = Converter.pickLiveCandidate(filtered2, r.length)
@@ -2323,6 +2390,11 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         val joinedRank = if (split && liveCandidate != null && liveReading == full && liveSegLen == segLen) liveCandidate?.let { candidates.indexOf(it) } ?: -1 else -1
         barPress = null
         if (nextWord) compositionContext = before
+        // /quotes after a shared post link: its query (?s=20) goes first, or the link would still open the post
+        if (nextWord && c.source == Candidate.Source.NEXT_WORD) {
+            val link = ic.getTextBeforeCursor(URL_CONTEXT, 0)?.toString().orEmpty()
+            if (c.surface == Converter.urlNextWord(link)) Converter.urlQueryLength(link).takeIf { it > 0 }?.let { ic.deleteSurroundingText(it, 0) }
+        }
         ic.commitText(c.surface, 1)
         learner.trackCompound(full, c, candidates)
         val ts = System.currentTimeMillis()
@@ -2387,6 +2459,20 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
                 c.segments?.let { segs -> ev.put("segments", org.json.JSONArray(segs.map { it.second })) }
                 c.fullReading?.let { ev.put("predicted_reading", it) }
                 if (nextWord) ev.put("next_word", true)
+                // which bucket of Converter.candidates it came from (none for the kana or a live commit built here)
+                c.source?.let { ev.put("source", it.name) }
+                if (!nextWord) {
+                    // where the plain reading stood in the bar (-1: not in it), for the kana-first A/B
+                    val kanaRank = candidates.indexOfFirst { it.consumed == full.length && it.surface == full }
+                    ev.put("kana_rank", kanaRank)
+                    ev.put("top_kana", kanaRank == 0)
+                    // the bar before this one: the last drawn if this reading's own never was (committed before it came)
+                    val prevTop = if (barTopState == "$full/$segLen") prevBarTop else barTop
+                    prevTop?.let { ev.put("prev_top", it) }
+                    zenzTime?.let { if (it.reading == full) ev.put("zenz_ms", it.ms) }
+                    if (c.kind == Candidate.Kind.PREDICTION) seenAt[c.surface]?.let { if (full.startsWith(it)) ev.put("pred_seen_len", it.length) }
+                }
+                ev.put("ab", abFlags())
                 io.execute { log.append(ev) }
             }
             // after the commit's own log line: a "retype" line may point back at an earlier one
@@ -2463,6 +2549,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         if (selected >= 0) barViews.getOrNull(selected)?.let { v -> candScroll.post { candScroll.smoothScrollTo(maxOf(0, v.left - (40 * dp).toInt()), 0) } }
         else if (candidates !== lastRendered) candScroll.scrollTo(0, 0)
         lastRendered = candidates
+        noteBarTop()
     }
 
     companion object {

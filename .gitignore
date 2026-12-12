@@ -4,11 +4,21 @@ local.properties
 .cxx/
 app/.cxx/
 
-# personal evaluation data (built from the commit log; never commit)
-/eval/
-/out/
-# large model, built with tools/zenz_medium_gguf.py
-app/src/main/assets/zenz-medium.gguf
+# personal evaluation data (built from the commit log; never commit), in any folder
+eval/
+out/
+# except tools/eval/: the tracked casual.tsv conversion test set (ConvEval, golden.sh)
+!/tools/eval/
+*.jsonl
+ime_corpus_cleaned*.csv
+log_warm_*.csv
+.ipynb_checkpoints/
+# models next to the bundled one: zenz-medium.gguf (tools/zenz_medium_gguf.py), fine-tuned ones on the author's posts
+/app/src/main/assets/**/*.gguf
+!/app/src/main/assets/zenz.gguf
+# signing keys
+*.keystore
+*.jks
 
 # local Claude Code machine-specific notes (never commit)
 CLAUDE.local.md

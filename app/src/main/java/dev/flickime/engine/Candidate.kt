@@ -13,8 +13,9 @@ data class Candidate(
     enum class Kind { SENTENCE, WORD, PREDICTION, ENGLISH, SYMBOL, KANA }
 
     /**
-     * Which part of [Converter.candidates] put it in the list (set there; null elsewhere). Only for evaluation
-     * details and debugging: kept out of equals / copy, so it never changes how candidates compare.
+     * Which part of [Converter.candidates] put it in the list (set there; null elsewhere). For evaluation details and
+     * debugging, and for [CommitLearning] to tell a slip repair (learned under its meant reading): kept out of
+     * equals / copy, so it never changes how candidates compare.
      */
     var source: Source? = null
 
@@ -23,6 +24,8 @@ data class Candidate(
         FIRST_SENTENCE, REPAIR, LETTERS, HISTORY_PICK, TYPING_PRED, SECOND_SENTENCE, RUNNER_UP, FIRST_WORD,
         LONG_WORD_PRED, WHOLE_WORD, ALT_SENTENCE, TAIL_FIRST, OWN_PRED, DICT_PRED, RECONVERT, PARTICLE_KANA,
         EXACT_WORD, ENGLISH, SYMBOL, SINGLE_KANJI, TAIL_PRED, KANA, PREFIX, DEFERRED_ALT, LEAD_PREFIX, UNSURE_PREFIX,
+        /** A prediction picked again and again for what is typed (Converter.repeatedPrediction). */
+        REPEAT_PRED,
         /** Not from [Converter.candidates]: shown right after a commit, before anything is typed ([Converter.nextWords]). */
         NEXT_WORD,
     }

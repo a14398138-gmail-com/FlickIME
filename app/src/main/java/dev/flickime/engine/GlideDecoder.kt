@@ -100,12 +100,31 @@ class GlideDecoder(words: List<String>) {
 
     fun contains(word: String) = rank.containsKey(word.lowercase())
 
-    /** Adds a word the user typed by hand; it ranks like a fairly common word. */
-    @Synchronized fun addUserWord(word: String) {
+    /** Keys added by [addUserWord] (not from the word list). */
+    private val userKeys = HashSet<String>()
+
+    /**
+     * Adds a word the user typed by hand; it ranks like a fairly common word. Its capitals are kept as its spelling
+     * (FlickIME, iPhone) unless [sentenceStart] says the first one is the sentence's ([userForm]).
+     */
+    @Synchronized fun addUserWord(word: String, sentenceStart: Boolean = false) {
         val key = word.lowercase()
         if (key.length < 2 || !key.all { it in 'a'..'z' || it == '\'' }) return
-        if (word != key) display[key] = word
+        val keep = userForm(word, sentenceStart)
+        if (keep != key) display[key] = keep
+        if (key !in rank) userKeys.add(key)
         put(key, USER_RANK)
+    }
+
+    /**
+     * A user word kept in lower case (first typed at a sentence start) takes the capitals it is typed with
+     * mid-sentence (Kotlin). Words from the list and ones already spelled keep theirs. True if it changed.
+     */
+    @Synchronized fun respell(word: String): Boolean {
+        val key = word.lowercase()
+        if (word == key || key !in userKeys || key in display) return false
+        display[key] = word
+        return true
     }
 
     /** Resamples polyline (px[0..m), py[0..m)) with precomputed cumulative lengths seg[0..m) into (ox, oy) of size n. */
@@ -611,6 +630,22 @@ class GlideDecoder(words: List<String>) {
     }
 
     companion object {
+        /**
+         * How a typed word is kept: a capital only on the first letter of a word that starts a sentence is the
+         * sentence's (shift / auto-caps), not the word's, so "Gonna" there is kept as "gonna"; inner capitals
+         * (FlickIME, iPhone, NASA) are the word's own.
+         */
+        fun userForm(word: String, sentenceStart: Boolean): String =
+            if (sentenceStart && word.isNotEmpty() && word[0].isUpperCase() && word.drop(1).none { it.isUpperCase() }) word.lowercase()
+            else word
+
+        /** Whether a word typed right after [before] starts a sentence: nothing before it, or . ! ? or a line break. */
+        fun startsSentence(before: String): Boolean {
+            var i = before.length - 1
+            while (i >= 0 && (before[i] == ' ' || before[i] == '\t' || before[i] in "\"'([{“‘「『（")) i--
+            return i < 0 || before[i] == '\n' || before[i] in ".!?。！？"
+        }
+
         private const val SAMPLES = 48
         const val USER_RANK = 300
         var LOC_W = 1f

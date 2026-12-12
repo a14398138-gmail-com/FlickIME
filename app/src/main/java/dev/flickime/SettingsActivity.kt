@@ -279,6 +279,23 @@ class SettingsActivity : Activity() {
             setOnCheckedChangeListener { _, v -> Prefs.setWideSlips(this@SettingsActivity, v) }
         })
         col.addView(text("隣のキーを押した打ち間違い（ひほん→日本）、同じキーの別の方向へのフリック（きょお→今日）、わ・まと゛の押し違いを直した候補を、zenzが自然だと判断したときだけ2番目に出します。zenzを使っているときだけ働きます。", 13f))
+        col.addView(text("長い読みはひらがなを先頭に", 15f))
+        col.addView(android.widget.RadioGroup(this).apply {
+            orientation = android.widget.RadioGroup.HORIZONTAL
+            listOf("切", "入", "日替わり").forEachIndexed { i, label ->
+                addView(android.widget.RadioButton(this@SettingsActivity).apply {
+                    id = 9400 + i
+                    text = label
+                    textSize = 15f
+                    setPadding(0, 0, (18 * dp).toInt(), 0)
+                })
+            }
+            check(9400 + Prefs.KANA_FIRST_LONG_VALUES.indexOf(Prefs.kanaFirstLong(this@SettingsActivity)))
+            setOnCheckedChangeListener { _, id ->
+                Prefs.KANA_FIRST_LONG_VALUES.getOrNull(id - 9400)?.let { Prefs.setKanaFirstLong(this@SettingsActivity, it) }
+            }
+        })
+        col.addView(text("ライブ変換で、zenzがひらがなを1番目にした3文字以上の読みは、ひらがなを先頭にします（変換は2番目）。日替わりは効果を確かめるため、1日おきに入と切を切り替えます。", 13f))
         val custom = Engine.customZenz(this)
         col.addView(text(if (custom.exists()) "使用中: 読み込んだモデル（${custom.length() / 1_000_000} MB）" else "使用中: 標準のモデル（zenz-v3.2-small）", 13f))
         col.addView(button("zenzモデルを読み込む（.gguf）") {
@@ -318,7 +335,10 @@ class SettingsActivity : Activity() {
             val w = wordIn.text.toString().trim()
             when {
                 r.isEmpty() || w.isEmpty() -> toast("読みと単語を入力してください")
-                !r.all { it in 'ぁ'..'ゖ' || it == 'ー' || it.isLetterOrDigit() } -> toast("読みはひらがなで入力してください")
+                // checked before add(): it answers only false, which used to read as "already registered"
+                r.length > UserDictionary.MAX_READING -> toast("読みは ${UserDictionary.MAX_READING} 文字までです")
+                !UserDictionary.isTypeableReading(r) -> toast("読みはひらがな・ー・半角英数字で入力してください")
+                !UserDictionary.isStorable(w) -> toast("単語にタブや改行は使えません")
                 userDict().add(r, w) -> { saveDict(); readingIn.setText(""); wordIn.setText(""); toast("「$w」を登録しました"); refresh(); showFound() }
                 else -> toast("すでに登録されています")
             }

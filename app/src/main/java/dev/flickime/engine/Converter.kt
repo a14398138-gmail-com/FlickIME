@@ -1745,6 +1745,53 @@ class Converter(
     private val reorderZenzGap get() = config.reorderZenzGap
     private val reorderZenzGapShort get() = config.reorderZenzGapShort
 
+    private val kanaFirstLong get() = config.kanaFirstLong
+    private val kanaFirstLongMinLen get() = config.kanaFirstLongMinLen
+    private val kanaFirstLongZenzGap get() = config.kanaFirstLongZenzGap
+    private val sanNotThree get() = config.sanNotThree
+    private val repeatPredPicks get() = config.repeatPredPicks
+    private val repeatPredShare get() = config.repeatPredShare
+    private val repeatPredSaved get() = config.repeatPredSaved
+    private val repeatPredMinLen get() = config.repeatPredMinLen
+
+    /** Does [s] start with さん written as a number (on a reading [SAN_READING] matches)? */
+    private fun sanDigit(s: Sentence): Boolean {
+        val (len, w) = s.segments.firstOrNull() ?: return false
+        return len == 2 && w.isNotEmpty() && w.all { it in '0'..'9' || it in '０'..'９' }
+    }
+
+    /** [ranked] with the best sentence that does not start with the digit first ([sanDigit]); unchanged if none leads. */
+    private fun sanDigitBack(ranked: List<Sentence>): List<Sentence> {
+        if (ranked.isEmpty() || !sanDigit(ranked[0])) return ranked
+        val i = ranked.indexOfFirst { !sanDigit(it) }
+        if (i <= 0) return ranked
+        return listOf(ranked[i]) + ranked.filterIndexed { j, _ -> j != i }
+    }
+
+    /**
+     * A prediction the user keeps picking while typing [reading]: two picks or more ([ConverterConfig.repeatPredPicks]),
+     * at least [ConverterConfig.repeatPredShare] of what they picked among the words that start with it, and saving
+     * [ConverterConfig.repeatPredSaved] kana or more. Predictions are learned under the whole word's reading, which the
+     * history picks (looked up by what was typed) never see, so without this it stays far down however often picked.
+     */
+    private fun repeatedPrediction(reading: String): Candidate? {
+        if (repeatPredPicks <= 0 || reading.length < repeatPredMinLen) return null
+        val comps = history.completions(reading, 30)
+        if (comps.isEmpty()) return null
+        var total = 0
+        var best: Pair<String, String>? = null
+        var bestCount = 0
+        for ((r, sf, _) in comps) {
+            val c = history.count(r, sf)
+            total += c
+            if (c > bestCount && r.length - reading.length >= repeatPredSaved && !history.isBlocked(r, sf)) { bestCount = c; best = r to sf }
+        }
+        val (r, sf) = best ?: return null
+        // a pick counts 2 (UserHistory.learn)
+        if (bestCount < 2 * repeatPredPicks || bestCount < repeatPredShare * total) return null
+        return Candidate(sf, reading.length, Candidate.Kind.PREDICTION, fullReading = r)
+    }
+
     private val kanaFirstCostGap get() = config.kanaFirstCostGap
     private val kanaFirstZenzGap get() = config.kanaFirstZenzGap
 
@@ -1832,7 +1879,10 @@ class Converter(
         val out = LinkedHashMap<Pair<String, Int>, Candidate>()
 
         // ---- what the buckets and the plan are decided from
-        val ranked = sentences(reading, context)
+        // さん alone or with a particle is the honorific far more often than the number (田中 + さん typed apart): a
+        // sentence that starts with the digit does not lead; it stays right behind (counters like さんこ are not this)
+        val san = sanNotThree && SAN_READING.matches(reading)
+        val ranked = sentences(reading, context).let { if (san) sanDigitBack(it) else it }
         // zenz's order for the whole-reading words, when it has scored them with the sentences (EVAL_ZENZ_ALL)
         val wordOrder = zenzWordOrder(reading, context)
         fun zSorted(list: List<String>) = zenzOrdered(list, wordOrder)
@@ -1840,7 +1890,10 @@ class Converter(
         // the reading itself (plain kana) is one press of Enter away, so the first slot goes to a real
         // conversion; the kana sentence follows it (log: one-action commits 97.1 -> 97.4 dev, 97.7 -> 98.7 test)
         val top = ranked.first()
-        val lead = if (top.surface == reading) ranked.firstOrNull { it.surface != reading && it.surface != kata } ?: top else top
+        val lead = if (top.surface == reading)
+            ranked.firstOrNull { it.surface != reading && it.surface != kata && !(san && sanDigit(it)) }
+                ?: ranked.firstOrNull { it.surface != reading && it.surface != kata } ?: top
+        else top
         val path = lead.segments
         val multi = path.size >= 2
         // the bare kana reading has its own candidate further down; as a word it only wastes a bar slot
@@ -1857,6 +1910,9 @@ class Converter(
             // a conversion that both the word model and zenz put clearly behind the plain kana is far
             // more likely a mis-conversion of what was typed in kana than a sentence that was wanted
             top.surface == reading && conversionFarBehind(top, lead) -> top
+            // live conversion (⏎ commits the first candidate): zenz put the plain kana first on a longer reading
+            kanaFirstLong && n >= kanaFirstLongMinLen && top.surface == reading && !top.zenz.isNaN() && !lead.zenz.isNaN() &&
+                lead.zenz - top.zenz >= kanaFirstLongZenzGap -> top
             else -> null
         }
         val spelled = LetterSpell.spell(reading)?.joinToString("")
@@ -1921,6 +1977,8 @@ class Converter(
             S.RUNNER_UP to sequence {
                 closeSecond?.let { yield(sentence(it)) }
             },
+            // a prediction picked again and again for this beginning (never first)
+            S.REPEAT_PRED to sequence { repeatedPrediction(reading)?.let { yield(it) } },
             // typed on past one word: the first word of the best split (what a partial commit takes), then the first
             // word the next best sentences start with instead (another spelling or split) when it spans two kana or
             // more (a one-kana difference is mostly a particle turned into a kanji)
@@ -2093,9 +2151,11 @@ class Converter(
             if (lead !== top) add(Slot(S.SECOND_SENTENCE))
             if (path.size >= firstWordMinWords) {
                 add(Slot(S.RUNNER_UP))
+                add(Slot(S.REPEAT_PRED))
                 add(Slot(S.FIRST_WORD, 1 + altFirstWords))
                 if (prefixTake > 0) add(Slot(S.LEAD_PREFIX, prefixTake))
             }
+            add(Slot(S.REPEAT_PRED))
             if (predictionsFirst && multi) add(Slot(S.LONG_WORD_PRED, if (full.isEmpty()) Int.MAX_VALUE else 1))
             if (multi) {
                 add(Slot(S.WHOLE_WORD))
@@ -2285,7 +2345,8 @@ class Converter(
     fun nextWords(context: String, limit: Int = nextWordLimit): List<Candidate> {
         val learned = learnedNextWords(context, limit)
         // right after a post's link on X: its quote posts page comes first, learned or not
-        val url = urlNextWord(context) ?: return learned
+        // (not once removed from the bar: the long-press remove blocks it like any next word)
+        val url = urlNextWord(context)?.takeIf { !history.isBlocked("/quotes", "/quotes") && !history.isBlocked(it, it) } ?: return learned
         return (listOf(nextWordCandidate(url, url)) + learned.filter { it.surface != url }).take(limit)
     }
 
@@ -2660,19 +2721,24 @@ class Converter(
     }
 
     companion object {
-        /** A link to X / Twitter that ends the text ([urlNextWord]). */
-        private val X_LINK = Regex("""https?://(?:mobile\.|www\.)?(?:x\.com|twitter\.com)/\S+\z""")
-        private val QUOTES_PAGE = Regex("""/quotes/?\z""")
+        /** A link to a post on X / Twitter that ends the text ([urlNextWord]); a query (?s=20) may follow the post's number. */
+        private val X_POST_LINK = Regex("""https?://(?:mobile\.|www\.)?(?:x\.com|twitter\.com)/(?:i/web|\w+)/status/\d+(/?)(\?\S*)?\z""")
+
+        /** さん alone or with a particle (the honorific, typed apart from the name). */
+        private val SAN_READING = Regex("さん(?:は|が|を|に|の|も|で|と|へ|や|から|まで|より|って)?")
 
         /**
-         * What follows a link to X / Twitter at the end of [context]: `/quotes` (its page of quote posts; `quotes` after
-         * a trailing `/`), or null when the text does not end with such a link or it already is that page.
+         * What follows a link to a post on X / Twitter at the end of [context]: `/quotes` (its page of quote posts;
+         * `quotes` after a trailing `/`), or null when the text does not end with such a link (a photo, the home page,
+         * the quotes page itself). A query after the post's number (?s=20) goes before it: [urlQueryLength].
          */
         fun urlNextWord(context: String): String? {
-            val url = X_LINK.find(context)?.value ?: return null
-            if (QUOTES_PAGE.containsMatchIn(url)) return null
-            return if (url.endsWith('/')) "quotes" else "/quotes"
+            val m = X_POST_LINK.find(context) ?: return null
+            return if (m.groupValues[1] == "/") "quotes" else "/quotes"
         }
+
+        /** How many chars of query (?s=20) end the post link [urlNextWord] continues: deleted before it is written. */
+        fun urlQueryLength(context: String): Int = X_POST_LINK.find(context)?.groupValues?.get(2)?.length ?: 0
 
         /**
          * Where the ゛ presses that did nothing ([missedMaAt]) are after [delta] kana were typed (or taken away) at

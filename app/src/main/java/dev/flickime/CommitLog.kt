@@ -143,6 +143,20 @@ object Prefs {
     /** zenz judges the wider slip repairs too (a neighbouring key, わ ⇄ ゛): Converter.zenzSlipFixes. */
     fun wideSlips(c: Context) = p(c).getBoolean("wide_slips", true)
     fun setWideSlips(c: Context, v: Boolean) = p(c).edit().putBoolean("wide_slips", v).apply()
+    /**
+     * Plain kana first on 3+ kana readings zenz ranks as kana (ConverterConfig.kanaFirstLong, live conversion only):
+     * "off" / "on" / "alternate" (on and off on alternating days, so the phone's own log compares the two).
+     */
+    val KANA_FIRST_LONG_VALUES = listOf("off", "on", "alternate")
+    fun kanaFirstLong(c: Context): String =
+        p(c).getString("kana_first_long", null)?.takeIf { it in KANA_FIRST_LONG_VALUES } ?: "alternate"
+    fun setKanaFirstLong(c: Context, v: String) = p(c).edit().putString("kana_first_long", v).apply()
+    /** [kanaFirstLong] for today: "alternate" is on on even days (the local date's epoch day). */
+    fun kanaFirstLongOn(c: Context): Boolean = when (kanaFirstLong(c)) {
+        "on" -> true
+        "off" -> false
+        else -> java.time.LocalDate.now().toEpochDay() % 2 == 0L
+    }
     /** A held / slid ⌫ stops for a moment in front of 、。 and where the composition ends (KeyboardView.HIT_STOP_MS). */
     fun deleteHitStop(c: Context) = p(c).getBoolean("delete_hit_stop", true)
     fun setDeleteHitStop(c: Context, v: Boolean) = p(c).edit().putBoolean("delete_hit_stop", v).apply()

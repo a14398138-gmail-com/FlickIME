@@ -40,11 +40,16 @@ class UserDictionary {
         return removed
     }
 
-    /** Returns true when the word was new. */
+    /**
+     * Returns true when the word was new. A tab or line break in either field is refused: the saved file is one
+     * "reading<TAB>surface<TAB>pos" line per word, so it would come back cut. Readings typed elsewhere (a learned
+     * compound, a bad-conversion report) may hold kana punctuation, so only [parse] and the settings screen check
+     * [isTypeableReading].
+     */
     @Synchronized fun add(reading: String, surface: String, posId: Int = NOUN): Boolean {
         val r = Kana.toHiragana(reading.trim())
         val s = surface.trim()
-        if (r.isEmpty() || s.isEmpty() || r.length > 32) return false
+        if (r.isEmpty() || s.isEmpty() || r.length > MAX_READING || !isStorable(r) || !isStorable(s)) return false
         val list = byReading.getOrPut(r) { ArrayList() }
         if (list.any { it.surface == s }) return false
         list.add(Word(r, s, posId))
@@ -68,6 +73,19 @@ class UserDictionary {
         const val PERSON = 1921        // 名詞,固有名詞,人名,一般
         const val PLACE = 1924         // 名詞,固有名詞,地域,一般
         const val ORG = 1929           // 名詞,固有名詞,組織
+
+        /** Longest reading kept (longer ones are never typed as one word). */
+        const val MAX_READING = 32
+
+        /** Fits in one field of the saved file (no tab or line break). */
+        fun isStorable(s: String) = s.none { it == '\t' || it == '\n' || it == '\r' }
+
+        /**
+         * A reading the keyboard can type: hiragana, ー and ASCII letters / digits (katakana is turned into hiragana
+         * before this). One with kanji (東京) or full-width letters could never be typed, so the word would never show.
+         */
+        fun isTypeableReading(r: String) =
+            r.isNotEmpty() && r.all { it in 'ぁ'..'ゖ' || it == 'ー' || it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' }
 
         private fun posOf(label: String?): Int {
             val l = label.orEmpty()
@@ -138,8 +156,8 @@ class UserDictionary {
                 if (p.size < 2) continue
                 val reading = Kana.toHiragana(p[0].trim())
                 val surface = p[1].trim()
-                if (reading.isEmpty() || surface.isEmpty()) continue
-                if (!reading.all { it in 'ぁ'..'ゖ' || it == 'ー' || it.isLetterOrDigit() }) continue
+                if (reading.isEmpty() || surface.isEmpty() || reading.length > MAX_READING) continue
+                if (!isTypeableReading(reading)) continue
                 val third = p.getOrNull(2)?.trim()
                 val pos = if (third != null && Regex("^[a-z]{2}(-[A-Z]{2})?$").matches(third)) NOUN else posOf(third)
                 out.add(Word(reading, surface, pos))

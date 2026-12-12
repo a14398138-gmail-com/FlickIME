@@ -269,6 +269,29 @@ data class ConverterConfig(
     val kanaAt: Int = 4,
     val kanaAtMinLen: Int = 1,
     /**
+     * Live conversion (⏎ commits the first candidate): when zenz ranks the plain kana first on a reading of
+     * [kanaFirstLongMinLen] kana or more and the best conversion is at least [kanaFirstLongZenzGap] behind it in zenz's
+     * score, the kana keeps the first place and the conversion comes second (before the typing predictions). The app
+     * sets it from its setting (off / on / alternating by day, for an A/B on the phone's own log).
+     * Logs, zenz on (12/04 dev, 12/08 dev / test, 12/09 test), first places of plain-kana answers / of conversions in
+     * rows: gap 0 +53 / -61, 1 +49 / -50, 2 +45 / -35, 3 +32 / -19 (12/08 test and 12/09, live conversion: +12 / -3);
+     * nothing else moves (the conversion stays second).
+     */
+    val kanaFirstLong: Boolean = false,
+    val kanaFirstLongMinLen: Int = 3,
+    val kanaFirstLongZenzGap: Float = 3f,
+    /** さん alone or with a particle: a sentence starting with the digit 3 does not lead ([Converter.candidates]). */
+    val sanNotThree: Boolean = true,
+    /**
+     * A prediction picked this many times or more (0 = off) for words starting with what is typed, at least
+     * [repeatPredShare] of those picks and saving [repeatPredSaved] kana or more, comes right after the runner-up
+     * sentence ([Converter.repeatedPrediction]), from [repeatPredMinLen] kana on. Never first.
+     */
+    val repeatPredPicks: Int = 2,
+    val repeatPredShare: Float = 0.6f,
+    val repeatPredSaved: Int = 2,
+    val repeatPredMinLen: Int = 2,
+    /**
      * A dictionary word in capitals that en.tsv writes with small letters too: en.tsv's spelling takes its place and the
      * capitals follow it (CHROME -> Chrome, CHROME). Logs (zenz on, 12/04 / 12/08 / 12/09): replacing the capitals
      * outright lost a partial commit written in capitals (12/08 test), and also moving capitals after an all-lowercase
@@ -365,6 +388,14 @@ data class ConverterConfig(
                 liveZenzSkipPicks = d.liveZenzSkipPicks,
                 kanaAt = env("EVAL_KANA_AT")?.toInt() ?: d.kanaAt,
                 kanaAtMinLen = env("EVAL_KANA_MIN_LEN")?.toInt() ?: d.kanaAtMinLen,
+                kanaFirstLong = env("EVAL_KANA_FIRST_LONG")?.let { it == "1" } ?: d.kanaFirstLong,
+                kanaFirstLongMinLen = env("EVAL_KANA_FIRST_LONG_MIN")?.toInt() ?: d.kanaFirstLongMinLen,
+                kanaFirstLongZenzGap = env("EVAL_KANA_FIRST_LONG_GAP")?.toFloat() ?: d.kanaFirstLongZenzGap,
+                sanNotThree = env("EVAL_SAN")?.let { it == "1" } ?: d.sanNotThree,
+                repeatPredPicks = env("EVAL_REPEAT_PRED")?.toInt() ?: d.repeatPredPicks,
+                repeatPredShare = env("EVAL_REPEAT_PRED_SHARE")?.toFloat() ?: d.repeatPredShare,
+                repeatPredSaved = env("EVAL_REPEAT_PRED_SAVED")?.toInt() ?: d.repeatPredSaved,
+                repeatPredMinLen = env("EVAL_REPEAT_PRED_MIN_LEN")?.toInt() ?: d.repeatPredMinLen,
                 capsToEnglish = env("EVAL_CAPS")?.let { it == "1" } ?: d.capsToEnglish,
             )
         }

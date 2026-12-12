@@ -76,11 +76,17 @@ class EnglishTyping(private val host: Host) {
         // typed words count too (the word before it, from the text in front of what was typed)
         val beforeAll = host.inputConnection?.getTextBeforeCursor(w.length + 41, 0)?.toString().orEmpty()
         val cut = beforeAll.lastIndexOf(w)
+        // a sentence-start capital is not the word's spelling (Gonna would show capitalised mid-sentence too)
+        val sentenceStart = cut >= 0 && GlideDecoder.startsSentence(beforeAll.substring(0, cut))
         // before learnGlide: the worker runs in order, and once learned the word is no longer new, so its spelling
         // (FlickIME, not flickime) was never kept
         host.worker.execute {
             val g = runCatching { Engine.glide(ctx) }.getOrNull() ?: return@execute
-            if (!g.contains(w)) { g.addUserWord(w); host.io.execute { UserWordsStore.add(ctx, w) } }
+            if (!g.contains(w)) {
+                g.addUserWord(w, sentenceStart)
+                val keep = GlideDecoder.userForm(w, sentenceStart)
+                host.io.execute { UserWordsStore.add(ctx, keep) }
+            } else if (!sentenceStart && g.respell(w)) host.io.execute { UserWordsStore.add(ctx, w) }
         }
         learnGlide(w, previousWord(if (cut >= 0) beforeAll.substring(0, cut) else ""), null, null)
     }

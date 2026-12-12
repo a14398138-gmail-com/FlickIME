@@ -147,9 +147,11 @@ class CommitLearner(private val host: Host) {
      * teaches, and returns the record the corrections can take it back with. Call [track] after logging the commit.
      */
     fun learn(c: Candidate, consumedReading: String, rank: Int, candidates: List<Candidate>, ts: Long): CorrectionTracker.Commit {
+        // learned under the predicted word's own reading (or a slip repair's meant one), so that is what a retyped
+        // reading is compared with; looked up before learning changes the history
+        val learnedReading = Engine.converter?.let { CommitLearning.learnedReading(it, c, consumedReading) }
+            ?: if (c.kind == Candidate.Kind.PREDICTION && c.fullReading != null) c.fullReading else consumedReading
         val undo = learnFrom(c, consumedReading, rank, candidates)
-        // learned under the predicted word's own reading, so that is what a retyped reading is compared with
-        val learnedReading = if (c.kind == Candidate.Kind.PREDICTION && c.fullReading != null) c.fullReading else consumedReading
         return CorrectionTracker.Commit(learnedReading, c.surface, undo, ts)
     }
 

@@ -24,6 +24,8 @@ object CommitLearning {
     ): List<Word> {
         val h = conv.history
         val segs = c.segments
+        // a slip repair (いぎす → いきます) is learned under the reading it was meant as, not under the typo
+        val meant = repairedReading(conv, c, consumedReading)
         when {
             // (1) a whole sentence: learn every word in it, lightly
             c.kind == Candidate.Kind.SENTENCE && segs != null && segs.size >= 2 -> {
@@ -41,6 +43,7 @@ object CommitLearning {
             // plain kana committed with ⏎: only short ones mean "I want hiragana here"; a long one is usually
             // forced (the cursor moved away), so it teaches nothing and does not join the word pairs either
             rank < 0 && consumedReading.length > 6 -> return emptyList()
+            meant != null -> h.learn(meant, c.surface, undo = undo)
             else -> h.learn(consumedReading, c.surface, undo = undo)
         }
         // (3) a deliberate pick below the top: the top one gets a small penalty
@@ -49,8 +52,36 @@ object CommitLearning {
             if (top != null && top.surface != c.surface) h.penalize(consumedReading, top.surface, undo)
         }
         if (segs != null && c.kind == Candidate.Kind.SENTENCE) return sentenceWords(segs, consumedReading, conv)
-        val learned = if (c.kind == Candidate.Kind.PREDICTION && c.fullReading != null) c.fullReading else consumedReading
+        val learned = if (c.kind == Candidate.Kind.PREDICTION && c.fullReading != null) c.fullReading else meant ?: consumedReading
         return listOf(Word(learned, c.surface))
+    }
+
+    /**
+     * The reading [c] is learned under: a prediction's full reading, a slip repair's meant reading, else what was
+     * typed. Call it before [learn] (learning changes the history, which drops the converter's repair caches).
+     */
+    fun learnedReading(conv: Converter, c: Candidate, consumedReading: String): String =
+        if (c.kind == Candidate.Kind.PREDICTION && c.fullReading != null) c.fullReading
+        else repairedReading(conv, c, consumedReading) ?: consumedReading
+
+    /**
+     * The reading a slip repair was meant as (いぎす → いきます), or null when [c] is not one. A repair candidate
+     * carries only its surface, so the reading is found again among the converter's repairs of what was typed
+     * (cached there since the candidates were listed). Repairs are whole-reading WORD candidates from the repair
+     * slot, or from the first slot when zenz put the repair first; [Candidate.source] tells them apart.
+     */
+    fun repairedReading(conv: Converter, c: Candidate, consumedReading: String): String? {
+        val src = c.source
+        if (src != Candidate.Source.REPAIR && src != Candidate.Source.FIRST_SENTENCE) return null
+        if (c.kind != Candidate.Kind.WORD || c.segments != null || c.consumed != consumedReading.length) return null
+        val cfg = conv.config
+        // zenz's choice comes from this list; the n-gram repair from slipRepair (narrow or wide)
+        conv.slipRepairs(consumedReading, cfg.zenzSlipGate, conv.missedMaAt, cfg.zenzSlipCandidates)
+            .firstOrNull { it.sentence.surface == c.surface }?.let { return it.reading }
+        for (wide in booleanArrayOf(false, true)) {
+            conv.slipRepair(consumedReading, wide = wide)?.takeIf { it.sentence.surface == c.surface }?.let { return it.reading }
+        }
+        return null
     }
 
     /** The words of an accepted sentence that are worth learning (also as word pairs). */

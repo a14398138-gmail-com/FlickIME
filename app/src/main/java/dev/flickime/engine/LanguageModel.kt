@@ -63,21 +63,20 @@ class LanguageModel(buf: ByteBuffer) {
     val hasTrigrams get() = nTri > 0
 
     /** Cost of [hw] after [hu] [hv] (trigram, backing off to the bigram). */
-    fun cost(hu: Long, hv: Long, hw: Long): Int {
-        if (nTri == 0) return cost(hv, hw)
-        val ctx = mix64(hu, hv)
-        val ti = find(triKeys, nTri, mix64(ctx, hw).toInt())
-        if (ti >= 0) return deqTable[b.get(triP + ti).toInt() and 0xFF]
-        val ci = find(ctxKeys, nCtx, ctx.toInt())
-        return (if (ci >= 0) deqTable[b.get(ctxB + ci).toInt() and 0xFF] else 0) + cost(hv, hw)
-    }
+    fun cost(hu: Long, hv: Long, hw: Long): Int =
+        if (nTri == 0) cost(hv, hw) else costTrigram(hu, hv, hw, unigramIndex(hv), unigramIndex(hw))
 
     /** Trigram cost using pre-looked-up unigram indices [pi] (for [hv]) and [wi] (for [hw]). */
     fun costTrigram(hu: Long, hv: Long, hw: Long, pi: Int, wi: Int): Int {
-        if (nTri == 0) return costBigram(hv, pi, hw, wi)
+        // trigrams and their contexts are made of vocabulary words: an unknown [hv] is in no context and an unknown
+        // [hw] in no trigram, so a hit there is a 32-bit hash collision (it made some unknown words cheaper than the
+        // unknown-word bigram cost)
+        if (nTri == 0 || pi < 0) return costBigram(hv, pi, hw, wi)
         val ctx = mix64(hu, hv)
-        val ti = find(triKeys, nTri, mix64(ctx, hw).toInt())
-        if (ti >= 0) return deqTable[b.get(triP + ti).toInt() and 0xFF]
+        if (wi >= 0) {
+            val ti = find(triKeys, nTri, mix64(ctx, hw).toInt())
+            if (ti >= 0) return deqTable[b.get(triP + ti).toInt() and 0xFF]
+        }
         val ci = find(ctxKeys, nCtx, ctx.toInt())
         return (if (ci >= 0) deqTable[b.get(ctxB + ci).toInt() and 0xFF] else 0) + costBigram(hv, pi, hw, wi)
     }

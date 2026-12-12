@@ -23,6 +23,61 @@ class ConverterTest {
 
     private fun top(r: String) = conv.candidates(r).first().surface
 
+    /** A converter of its own, for tests that learn. */
+    private fun freshConv() = Converter(dict, Kana.parseTable(File(assets, "en.tsv").readText()), Kana.parseTable(File(assets, "symbols.tsv").readText()),
+        lm = LanguageModel(map("lm.bin")),
+        predictIds = File(assets, "predict_ids.txt").readText().trim().split(' ').map { it.toInt() }.toSet())
+        .also { it.singleKanji = singleKanjiTable(File(assets, "single_kanji.tsv").readText()) }
+
+    /** さん alone or with a particle never puts the number 3 first; it stays in the list, and counters are not touched. */
+    @Test fun sanIsNotThreeFirst() {
+        for (r in listOf("さん", "さんは", "さんが", "さんに")) {
+            val cands = conv.candidates(r)
+            assertFalse("$r: ${cands.take(6).map { it.surface }}", cands.first().surface.first().isDigit())
+            assertTrue("$r: ${cands.map { it.surface }}", cands.any { it.surface.startsWith("3") })
+        }
+        val keep = conv.config
+        try {
+            val with = conv.candidates("さんこ").take(8)
+            conv.config = conv.config.copy(sanNotThree = false)
+            assertEquals(conv.candidates("さんこ").take(8), with)
+        } finally { conv.config = keep }
+    }
+
+    /** A prediction picked twice for what is typed, and most of what was picked there, comes early but never first. */
+    @Test fun repeatedPredictionComesEarly() {
+        val c = freshConv()
+        val typed = "とうきょう"
+        val full = "とうきょうすかいつりー"
+        val word = "東京スカイツリー"
+        fun repeated() = c.candidates(typed).indexOfFirst { it.source == Candidate.Source.REPEAT_PRED }
+        c.history.learn(full, word)
+        assertEquals(-1, repeated())
+        c.history.learn(full, word)
+        val twice = repeated()
+        assertTrue("twice: $twice", twice in 1..3)
+        assertEquals(word, c.candidates(typed)[twice].surface)
+        assertEquals(full, c.candidates(typed)[twice].fullReading)
+        // not when the picks there are mostly something else
+        c.history.learn("とうきょうと", "東京都"); c.history.learn("とうきょうと", "東京都")
+        c.history.learn("とうきょうと", "東京都"); c.history.learn("とうきょうと", "東京都")
+        assertTrue(c.candidates(typed).none { it.source == Candidate.Source.REPEAT_PRED })
+        // off
+        c.config = c.config.copy(repeatPredPicks = 0)
+        assertTrue(c.candidates(typed).none { it.source == Candidate.Source.REPEAT_PRED })
+    }
+
+    /** Kana first on long readings needs zenz's scores: without them the list is as before. */
+    @Test fun kanaFirstLongNeedsZenz() {
+        val keep = conv.config
+        try {
+            val r = "きょうはとてもいいてんきですね"
+            val before = conv.candidates(r).take(6)
+            conv.config = conv.config.copy(kanaFirstLong = true)
+            assertEquals(before, conv.candidates(r).take(6))
+        } finally { conv.config = keep }
+    }
+
     @Test fun sentences() {
         val cases = listOf(
             "わたしはがくせいです", "きょうはいいてんきですね", "しそうしをけんきゅうしています",
