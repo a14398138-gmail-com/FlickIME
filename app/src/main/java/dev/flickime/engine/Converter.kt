@@ -2321,7 +2321,6 @@ class Converter(
         val alts = Kana.lastKanaForms(reading)
         val withPass = config.predWithPass
         alts.flatMap { history.completions(it, limit, withPass = withPass) }.sortedByDescending { it.third }.forEach { (r, s, _) -> add(r, s) }
-        alts.flatMap { userDict.completions(it).take(limit) }.forEach { (r, s) -> add(r, s) }
         // from the third kana, also words the user wrote only inside longer sentences so far (weight 1): two at most
         if (reading.length >= 3 && config.predSentenceWords) alts.flatMap { history.completions(it, limit, minWeight = 1, withPass = withPass) }
             .sortedByDescending { it.third }
@@ -2336,7 +2335,13 @@ class Converter(
                 if (conv != null && conv.startsWith(best.surface) && conv.length > best.surface.length) add(reading + mark, conv)
             }
         }
-        dictPredictions(reading).forEach { (r, s, _) -> add(r, s) }
+        // the dictionary's words and the user's own / imported ones in one pool, cheapest first: an imported word
+        // costs PRED_USER_COST until its prediction evidence has grown it (min(predCount, 12) * 450, as in
+        // completions), so being imported no longer takes the first places and a conversion pass penalty
+        // (neg, which predWithPass keeps out of predictions) never raises its cost here
+        val pool = ArrayList(dictPredictions(reading))
+        for (alt in alts) for ((r, s) in userDict.completions(alt)) pool.add(Triple(r, s, PRED_USER_COST - minOf(history.predCount(r, s), 12) * 450))
+        pool.sortedBy { it.third }.forEach { (r, s, _) -> add(r, s) }
         if (tailPredictions && tailPos == 0 && out.size < limit) {
             val ts = precomputedTails ?: tailCompletions(reading, context)
             ts.forEach { add(it.reading, it.surface) }
@@ -2595,7 +2600,7 @@ class Converter(
             val topScore = IntArray(8)
             val topDict = IntArray(8)
             var count = 0
-            dict.forEachCompletion(reading, maxExtra = if (one) 4 else 6, pos = posOk, scan = if (one) Int.MAX_VALUE else 4000) { rIdx, eIdx ->
+            dict.forEachCompletion(reading, maxExtra = if (one) 4 else 10, pos = posOk, scan = if (one) Int.MAX_VALUE else 4000) { rIdx, eIdx ->
                 val extra = dict.readingLen(rIdx) - pLen
                 if (extra >= minExtra || !dict.isSurfaceHiragana(eIdx)) {
                     val dCost = dict.cost(eIdx)
@@ -2626,7 +2631,7 @@ class Converter(
             out
         } else {
             // short completions first: each extra character costs a bit
-            val all = dict.completions(reading, maxExtra = if (one) 4 else 6, limit = 24, pos = posOk, scan = if (one) Int.MAX_VALUE else 4000)
+            val all = dict.completions(reading, maxExtra = if (one) 4 else 10, limit = 24, pos = posOk, scan = if (one) Int.MAX_VALUE else 4000)
             all.filter { it.third < (if (one) 6000 else 7500) }
                 .filter { (r, s, _) -> !s.all { it in 'ぁ'..'ゖ' } || r.length - pLen >= minExtra }
                 .sortedBy { (r, _, cost) -> cost + 350 * (r.length - pLen) }
@@ -2768,6 +2773,13 @@ class Converter(
         const val KANJI_DIGITS = "〇一二三四五六七八九十百千"
         const val DIGIT_VARIANT_COST = 300
         const val USER_COST = 3000
+        /**
+         * An imported word costs this much as a prediction until its prediction evidence has trimmed it
+         * (12 * 450 at most, as in [UserHistory.completions]): the dictionary's frequent words (whose unigram
+         * cost is around 4300) keep their lead, and two or more picks move the user's word ahead. The
+         * conversion plane keeps [USER_COST].
+         */
+        const val PRED_USER_COST = 5000
         const val DEFAULT_LM_WEIGHT = 0.35f
         const val NBEST = 8
         /** zenz_jni.cpp scores at most 15 candidates in one call (MAX_SEQ 16; sequence 0 holds the prompt). */

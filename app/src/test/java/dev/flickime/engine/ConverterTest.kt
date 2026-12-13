@@ -335,6 +335,32 @@ class ConverterTest {
         conv.history.clear()
     }
 
+    /** An imported word costs PRED_USER_COST: it joins the dictionary's words by cost instead of taking the first places. */
+    @Test fun importedWordDoesNotJumpTheQueue() {
+        // no language model: the dictionary's own order is by entry cost, so the expected places are fixed
+        val c = Converter(dict, emptyMap()).also { it.config = it.config.copy(tailPredictions = false) }
+        val before = c.predictions("ありが", limit = 32).map { it.surface }
+        c.userDict.add("ありがとうございます", "ARIGATO")
+        val after = c.predictions("ありが", limit = 32).map { it.surface }
+        println("PRED ありが: $before -> $after")
+        // still listed, but behind the dictionary's cheaper words
+        assertTrue(after.toString(), "ARIGATO" in after)
+        assertEquals(before.first(), after.first())
+        assertTrue(after.toString(), after.indexOf("ARIGATO") > 0)
+    }
+
+    /** A dictionary word seven kana past what is typed is a prediction too (maxExtra 10). */
+    @Test fun dictionaryCompletionsReachTenKana() {
+        assertTrue("ありがとうございます" in conv.predictions("ありが", limit = 32).map { it.surface })
+        // without the language model's ranking, by cost: the longer word still comes after the shorter common ones
+        val c = Converter(dict, emptyMap()).also { it.config = it.config.copy(tailPredictions = false) }
+        val all = c.predictions("ありが", limit = 32).map { it.surface }
+        println("PRED ありが -> $all")
+        assertTrue(all.toString(), "ありがとうございます" in all)
+        assertTrue(all.toString(), "ありがとう" in all)
+        assertTrue(all.toString(), all.indexOf("ありがとうございます") > all.indexOf("ありがとう"))
+    }
+
     @Test fun alignChecksGeneratedText() {
         assertEquals(listOf("私", "は", "学生", "です"), conv.align("わたしはがくせいです", "私は学生です")?.map { it.second }?.let { segs ->
             // the exact split may vary; what matters is that it spells the reading
