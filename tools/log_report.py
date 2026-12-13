@@ -28,11 +28,18 @@ Per group:
                            committed, or a retype) and % "edited" (correction that deleted less than half);
                            same rule as tools/build_predict_eval.py.  A correction/retype points to its
                            commit by `ref_id` (= commit `id`, 1.48+) or else by `ref` (= commit `ts`).
+  edits                    text that went away without a commit (1.57+): "compose_drop" lines by `reason` with the
+                           mean `len` of the reading left, "text_delete" lines by `via` with the chars deleted
+                           (`count`), and the number of "correction" / "undo_delete" lines; per 100 commits.
+                           Edit lines carry no `ab`: with --by ab this part is left out.
 Lines lacking a field are skipped for that statistic; shown as n/a when nothing is left.
 """
 import argparse, json, sys
 from collections import Counter, defaultdict
 from datetime import datetime
+
+
+EDIT_TYPES = ('compose_drop', 'text_delete', 'correction', 'undo_delete')
 
 
 def is_kana(ch):
@@ -115,7 +122,7 @@ def flagged(r, s):
     return ('id' in r and ('id', r['id']) in s) or ('ts', r.get('ts')) in s
 
 
-def report(name, commits, wrong, edited, min_len):
+def report(name, commits, wrong, edited, min_len, edits=None):
     n = len(commits)
     print('== %s ==' % name)
     print('commits: %d' % n)
@@ -171,7 +178,39 @@ def report(name, commits, wrong, edited, min_len):
     e = sum(1 for c in commits if flagged(c, edited) and not flagged(c, wrong))
     print('later wrong (deleted>=half or retyped): %s' % pct(w, n))
     print('later edited (deleted<half): %s' % pct(e, n))
+    if edits is not None:
+        report_edits(edits, n)
     print()
+
+
+def per100(k, n):
+    return '%.1f per 100 commits' % (100.0 * k / n) if n else 'n/a per 100 commits'
+
+
+def report_edits(edits, n):
+    """compose_drop / text_delete (1.57+), correction and undo_delete lines of one group: numbers only."""
+    t = defaultdict(list)
+    for r in edits:
+        t[r.get('type')].append(r)
+    cd = t['compose_drop']
+    if cd:
+        reasons = Counter(str(r.get('reason')) for r in cd)
+        lens = [r['len'] for r in cd if isinstance(r.get('len'), int)]
+        print('compose_drop: %d (%s); reason: %s; mean len %s' % (
+            len(cd), per100(len(cd), n), ', '.join('%s %d' % kv for kv in reasons.most_common()),
+            '%.1f' % (sum(lens) / len(lens)) if lens else 'n/a'))
+    else:
+        print('compose_drop: n/a')
+    td = t['text_delete']
+    if td:
+        vias = Counter(str(r.get('via')) for r in td)
+        cnt = [r['count'] for r in td if isinstance(r.get('count'), int)]
+        print('text_delete: %d (%s); via: %s; chars %s' % (
+            len(td), per100(len(td), n), ', '.join('%s %d' % kv for kv in vias.most_common()),
+            '%d total, %.1f mean' % (sum(cnt), sum(cnt) / len(cnt)) if cnt else 'n/a'))
+    else:
+        print('text_delete: n/a')
+    print('correction lines: %d, undo_delete lines: %d' % (len(t['correction']), len(t['undo_delete'])))
 
 
 def main():
@@ -183,9 +222,13 @@ def main():
     rows = load(a.logs)
     wrong, edited = link_flags(rows)
     groups = defaultdict(list)
+    edit_groups = defaultdict(list)
     for r in rows:
-        if r.get('type', 'commit') == 'commit':
+        t = r.get('type', 'commit')
+        if t == 'commit':
             groups[group_key(r, a.by)].append(r)
+        elif t in EDIT_TYPES:
+            edit_groups[group_key(r, a.by)].append(r)
     if not groups:
         print('no commit lines')
         return
@@ -193,7 +236,8 @@ def main():
     keys = sorted(groups, key=lambda k: [(0, int(x), '') if x.isdigit() else (1, 0, x) for x in k.replace('-', '.').split('.')]
                   if a.by == 'version' else [(1, 0, k)])
     for k in keys:
-        report('%s=%s' % (a.by, k), groups[k], wrong, edited, a.min_len)
+        report('%s=%s' % (a.by, k), groups[k], wrong, edited, a.min_len,
+               None if a.by == 'ab' else edit_groups.get(k, []))
 
 
 if __name__ == '__main__':

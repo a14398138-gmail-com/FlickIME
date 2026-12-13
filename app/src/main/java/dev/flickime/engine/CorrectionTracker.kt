@@ -82,8 +82,11 @@ class CorrectionTracker(private val sink: Sink) {
         trim()
     }
 
-    /** ⌫ with nothing being composed, before the key is sent. [textBefore]: the editor's text before the cursor. */
-    fun backspace(textBefore: String) {
+    /**
+     * ⌫ with nothing being composed, before the key is sent. [textBefore]: the editor's text before the cursor.
+     * Returns whether it took a character of a commit (the run then reports that commit to [Sink.deleted]).
+     */
+    fun backspace(textBefore: String): Boolean {
         resync(textBefore)
         val p = tail.lastOrNull()
         val n = when {
@@ -92,13 +95,14 @@ class CorrectionTracker(private val sink: Sink) {
             else -> 1
         }
         for (e in before.entries) e.setValue(e.value + n)
-        if (p == null) return
+        if (p == null) return false
         p.text = p.text.dropLast(n)
         p.commit?.let { it.addDeleted(n); run.add(it); runDeleted[it] = (runDeleted[it] ?: 0) + n }
         if (p.text.isEmpty()) {
             tail.removeAt(tail.size - 1)
             p.commit?.let { before[it] = 0 }
         }
+        return p.commit != null
     }
 
     /** Anything but ⌫: a run of ⌫ is over, decide what it took back. */

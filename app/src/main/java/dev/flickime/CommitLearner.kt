@@ -129,17 +129,22 @@ class CommitLearner(private val host: Host) {
         }
     })
 
-    /** (5) Called on ⌫ with nothing being composed, before the key is sent. */
-    fun trackCorrection(chars: Int = 1) {
+    /**
+     * (5) Called on ⌫ with nothing being composed, before the key is sent. Returns whether it took part of a commit
+     * the corrections follow: the run then ends in "correction" lines, so it is no "text_delete" (TextDeleteRun).
+     */
+    fun trackCorrection(chars: Int = 1): Boolean {
         val n = corrections.tailLength
         var before = if (n > 0) host.inputConnection?.getTextBeforeCursor(n, 0)?.toString().orEmpty() else ""
         var left = chars
+        var hit = false
         while (left > 0) {
-            corrections.backspace(before)
+            if (corrections.backspace(before)) hit = true
             val w = if (before.length >= 2 && Character.isSurrogatePair(before[before.length - 2], before.last())) 2 else 1
             before = before.dropLast(w)
             left -= w
         }
+        return hit
     }
 
     /**
