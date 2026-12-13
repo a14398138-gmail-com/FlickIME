@@ -178,22 +178,39 @@ class EditLogTest {
         assertEquals("z", r.end()!!.deleted)
     }
 
-    @Test fun movesAreCountedByKindFromTheFirst() {
-        val m = MoveCounts()
+    @Test fun aMoveIsOneOperationHoweverFarItGoes() {
+        val m = MoveRun()
         assertNull(m.take())
-        m.add("slide", 50)
-        m.add("key", 60)
-        m.add("slide", 70)
-        val (ts, counts) = m.take()!!
-        assertEquals(50L, ts)
-        assertEquals(listOf("slide" to 2, "key" to 1), counts.toList())
-        assertTrue(m.isEmpty)
+        // きょうはあめ (6): ◀ twice, from the whole reading
+        m.moved(6, 50)
+        m.moved(5, 60)
+        var t = m.take()!!
+        assertEquals(6, t.from)
+        assertEquals(2, t.ops)
+        assertEquals(50L, t.ts)
+        assertFalse(m.active)
+        // one slide that moves 5 places, then a tap: two operations
+        m.slide(true)
+        for (p in 10 downTo 6) m.moved(p, 70L + p)
+        m.slide(false)
+        m.moved(5, 90)
+        t = m.take()!!
+        assertEquals(10, t.from)
+        assertEquals(2, t.ops)
+        // a slide that moved nothing is no operation, and starts no run
+        m.slide(true)
+        m.slide(false)
         assertNull(m.take())
-        m.add("tap", 80)
+        // taken while a slide is still going: what it moved counts once, and the rest of it once more
+        m.slide(true)
+        m.moved(3, 100)
+        assertEquals(1, m.take()!!.ops)
+        m.moved(2, 110)
+        m.slide(false)
+        assertEquals(1, m.take()!!.ops)
+        m.moved(1, 120)
         m.clear()
         assertNull(m.take())
-        m.add("jump", 90)
-        assertEquals(90L, m.take()!!.first)
     }
 
     @Test fun theRunFollowsItsOwnCursorOnly() {

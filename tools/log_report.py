@@ -31,8 +31,11 @@ Per group:
   edits                    text that went away without a commit (1.57+): "compose_drop" lines by `reason` with the
                            mean `len` of the reading left, "text_delete" lines by `via` with the chars deleted
                            (`count`), and the number of "correction" / "undo_delete" lines; per 100 commits.
-                           Moves (1.58+): commits with `split_moves` (the boundary moved before them) and the moves
-                           by kind, "cursor_move" lines (runs of cursor moves with nothing composed) by kind.
+                           Moves (1.59+; one operation = a tap or flick of ◀▶, a tap in the composition, or one
+                           slide however far): commits whose boundary the user moved first (`split_ops`), the mean
+                           operations, and how far it ended from where it was (`split_from` - `consumed`, kana);
+                           "cursor_move" lines (runs of cursor moves with nothing composed): runs, mean operations,
+                           mean chars moved.
                            Edit lines carry no `ab`: with --by ab this part is left out.
   top_source               share of commits by the bucket the bar's first came from (1.58+).
 Before the groups: lines that are not JSON (a cut file ends in half a line) and whether the file ends with the
@@ -196,16 +199,16 @@ def report(name, commits, wrong, edited, min_len, edits=None):
         print('kana_rank: n/a')
     ts_ = Counter(str(c['top_source']) for c in commits if 'top_source' in c)
     print('top_source: %s' % (', '.join('%s %s' % (k, pct(v, sum(ts_.values()))) for k, v in ts_.most_common()) or 'n/a'))
-    # boundary moves before a commit (1.58+: the field is there only when the boundary moved)
-    if any(vtuple(c.get('version')) >= (1, 58) for c in commits):
-        sm = [c['split_moves'] for c in commits if isinstance(c.get('split_moves'), dict)]
-        kinds = Counter()
-        for m in sm:
-            kinds.update({str(k): v for k, v in m.items() if isinstance(v, int)})
-        newer = sum(1 for c in commits if vtuple(c.get('version')) >= (1, 58))
-        print('split_moves: %s of 1.58+ commits; moves: %s' % (pct(len(sm), newer), ', '.join('%s %d' % kv for kv in kinds.most_common()) or 'n/a'))
+    # the boundary moved by hand before a commit (1.59+: the fields are there only then)
+    if any(vtuple(c.get('version')) >= (1, 59) for c in commits):
+        sm = [c for c in commits if isinstance(c.get('split_ops'), int)]
+        newer = sum(1 for c in commits if vtuple(c.get('version')) >= (1, 59))
+        d = [c['split_from'] - c['consumed'] for c in sm if isinstance(c.get('split_from'), int) and isinstance(c.get('consumed'), int)]
+        print('boundary moved first: %s of 1.59+ commits; operations %s; ended from where it was %s' % (
+            pct(len(sm), newer), '%.1f mean' % (sum(c['split_ops'] for c in sm) / len(sm)) if sm else 'n/a',
+            '%.1f kana mean (n=%d)' % (sum(d) / len(d), len(d)) if d else 'n/a'))
     else:
-        print('split_moves: n/a')
+        print('boundary moved first: n/a')
     w = sum(1 for c in commits if flagged(c, wrong))
     e = sum(1 for c in commits if flagged(c, edited) and not flagged(c, wrong))
     print('later wrong (deleted>=half or retyped): %s' % pct(w, n))
@@ -243,14 +246,12 @@ def report_edits(edits, n):
     else:
         print('text_delete: n/a')
     print('correction lines: %d, undo_delete lines: %d' % (len(t['correction']), len(t['undo_delete'])))
-    cm = t['cursor_move']
+    cm = [r for r in t['cursor_move'] if isinstance(r.get('ops'), int)]
     if cm:
-        kinds = Counter()
-        for r in cm:
-            if isinstance(r.get('moves'), dict):
-                kinds.update({str(k): v for k, v in r['moves'].items() if isinstance(v, int)})
-        print('cursor_move: %d runs (%s); moves: %s' % (len(cm), per100(len(cm), n),
-                                                       ', '.join('%s %d' % kv for kv in kinds.most_common()) or 'n/a'))
+        mv = [abs(r['moved']) for r in cm if isinstance(r.get('moved'), int)]
+        print('cursor_move: %d runs (%s); operations %.1f mean; chars moved %s' % (
+            len(cm), per100(len(cm), n), sum(r['ops'] for r in cm) / len(cm),
+            '%.1f mean (n=%d)' % (sum(mv) / len(mv), len(mv)) if mv else 'n/a'))
     else:
         print('cursor_move: n/a')
 

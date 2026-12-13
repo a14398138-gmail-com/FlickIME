@@ -99,29 +99,47 @@ class TextDeleteRun {
 }
 
 /**
- * Moves of the cursor or of the composition's boundary, counted by how they were made (from 1.58): "key" (◀▶),
- * "slide" (the space bar slid), "jump" (◀▶ flicked up), "vert" (up / down in the strip), "tap" (a tap inside the
- * composition). The service keeps two: the boundary moves of the composition since its last commit (the commit line's
- * split_moves) and a run of cursor moves with nothing composed (one "cursor_move" line, ended like a text_delete run).
+ * The user's moves of the cursor or of the composition's boundary (from 1.59), counted as operations: a tap of ◀▶,
+ * a flick of ◀▶ up, a tap inside the composition, and one slide (the space bar slid, or ◀▶ held and slid, from touch
+ * down to release, however far it went) are one each. [from] is where it was before the first move (for the boundary:
+ * kana from the reading's start; for the cursor: its offset in the field, -1 = unknown). The service keeps two: the
+ * boundary moves before a commit (the commit line's split_ops / split_from; it commits `consumed` kana) and a run of
+ * cursor moves with nothing composed (one "cursor_move" line, ended like a text_delete run).
  */
-class MoveCounts {
-    private val n = LinkedHashMap<String, Int>()
+class MoveRun {
+    class Taken(val ts: Long, val from: Int, val ops: Int)
+
+    private var on = false
     private var ts = 0L
+    private var from = -1
+    private var ops = 0
+    private var sliding = false
+    private var slideMoved = false
 
-    val isEmpty: Boolean get() = n.isEmpty()
+    /** Something moved since the run began. */
+    val active: Boolean get() = on
 
-    fun add(kind: String, now: Long) {
-        if (n.isEmpty()) ts = now
-        n[kind] = (n[kind] ?: 0) + 1
+    /** It moved from [before]. During a slide only the slide counts (once, when it ends). */
+    fun moved(before: Int, now: Long) {
+        if (!on) { on = true; ts = now; from = before }
+        if (sliding) slideMoved = true else ops++
     }
 
-    /** The counts so far (kinds in the order first made) and when the first came, or null; starts over. */
-    fun take(): Pair<Long, Map<String, Int>>? {
-        if (n.isEmpty()) return null
-        val r = ts to LinkedHashMap(n)
-        clear()
-        return r
+    /** A slide began / ended: one operation if it moved anything. */
+    fun slide(active: Boolean) {
+        if (!active && slideMoved) ops++
+        sliding = active
+        slideMoved = false
     }
 
-    fun clear() { n.clear(); ts = 0L }
+    /** The run so far, or null; starts over (a slide still going on counts for what it moved so far). */
+    fun take(): Taken? {
+        if (!on) return null
+        if (slideMoved) { ops++; slideMoved = false }
+        val t = Taken(ts, from, ops)
+        on = false; ts = 0L; from = -1; ops = 0
+        return t
+    }
+
+    fun clear() { on = false; ts = 0L; from = -1; ops = 0; slideMoved = false }
 }
