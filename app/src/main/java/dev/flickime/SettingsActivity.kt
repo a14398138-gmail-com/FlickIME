@@ -540,8 +540,9 @@ class SettingsActivity : Activity() {
         if (requestCode == REQ_ZENZ && resultCode == RESULT_OK && uri != null) { importZenz(uri); return }
         if (requestCode == REQ_EXPORT && resultCode == RESULT_OK && uri != null) {
             Thread {
-                val n = runCatching { contentResolver.openOutputStream(uri)!!.use { log.exportTo(it) } }.getOrElse { -1 }
-                runOnUiThread { toast(if (n >= 0) "$n 件を書き出しました" else "書き出しに失敗しました") }
+                val r = runCatching { contentResolver.openOutputStream(uri)!!.use { log.exportTo(it) } }.getOrNull()
+                // the size, to compare with the file where it was saved (a 12/13 export arrived cut at 512 KiB)
+                runOnUiThread { toast(if (r != null) "${r.first} 件（${(r.second + 1023) / 1024} KB）を書き出しました" else "書き出しに失敗しました") }
             }.start()
         }
     }

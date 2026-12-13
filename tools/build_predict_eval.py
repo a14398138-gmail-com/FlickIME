@@ -23,7 +23,16 @@ import json, sys, os, re
 
 log, out = sys.argv[1], sys.argv[2]
 os.makedirs(out, exist_ok=True)
-rows = [json.loads(l) for l in open(log, encoding='utf-8') if l.strip()]
+rows, broken = [], 0
+for l in open(log, encoding='utf-8'):
+    if not l.strip():
+        continue
+    try:
+        rows.append(json.loads(l))
+    except ValueError:
+        broken += 1   # a file cut on the way ends in half a line (a 12/13 export stopped at exactly 512 KiB)
+if broken:
+    print('WARNING: %d line(s) are not JSON (the file may be cut short)' % broken, file=sys.stderr)
 commits = sorted((r for r in rows if r.get('type', 'commit') == 'commit'), key=lambda r: r['ts'])
 wrong, edited = set(), set()
 for r in rows:
@@ -126,5 +135,14 @@ summary['dropped_corrected'] = len(wrong)
 summary['context'] = context_kinds
 summary['context_unknown_scored'] = {s: sum(e['split'] == s and e['ts'] in unknown_targets for e in events) for s in ('dev', 'test')}
 summary['bad_reports'] = len(bad)
+summary['broken_lines'] = broken
+# from 1.58 an export ends with an "export_end" line: without it the file was cut (null: an older export)
+ends = [r for r in rows if r.get('type') == 'export_end']
+def vtuple(v):
+    try:
+        return tuple(int(x) for x in str(v).split('.'))
+    except ValueError:
+        return ()
+summary['export_end'] = bool(ends) if ends or any(vtuple(r.get('version')) >= (1, 58) for r in rows[-50:]) else None
 json.dump(summary, open(os.path.join(out, 'summary.json'), 'w'), indent=1)
 print(json.dumps(summary))

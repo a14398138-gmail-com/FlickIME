@@ -178,6 +178,24 @@ class EditLogTest {
         assertEquals("z", r.end()!!.deleted)
     }
 
+    @Test fun movesAreCountedByKindFromTheFirst() {
+        val m = MoveCounts()
+        assertNull(m.take())
+        m.add("slide", 50)
+        m.add("key", 60)
+        m.add("slide", 70)
+        val (ts, counts) = m.take()!!
+        assertEquals(50L, ts)
+        assertEquals(listOf("slide" to 2, "key" to 1), counts.toList())
+        assertTrue(m.isEmpty)
+        assertNull(m.take())
+        m.add("tap", 80)
+        m.clear()
+        assertNull(m.take())
+        m.add("jump", 90)
+        assertEquals(90L, m.take()!!.first)
+    }
+
     @Test fun theRunFollowsItsOwnCursorOnly() {
         val r = TextDeleteRun()
         assertTrue(r.follows(3, 3))   // no run

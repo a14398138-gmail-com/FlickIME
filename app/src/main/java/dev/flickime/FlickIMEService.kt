@@ -268,7 +268,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
 
     private fun pasteClip(stored: String) {
         if (reading.isNotEmpty()) commitCurrent()
-        flushTextDelete()
+        flushEditRuns()
         val ic = currentInputConnection ?: return
         clipHistory.paste(stored, ic)
         showClips(false)
@@ -314,7 +314,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
                 else setBackgroundColor(Color.argb(if (night) 40 else 120, 255, 255, 255))
                 setOnClickListener {
                     if (reading.isNotEmpty()) commitCurrent()
-                    flushTextDelete()
+                    flushEditRuns()
                     currentInputConnection?.commitText(item, 1)
                     showSnippets(false)
                 }
@@ -813,7 +813,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
             setOnClickListener {
                 val t = SnippetStore.load(this@FlickIMEService).firstOrNull()
                 if (t.isNullOrEmpty()) notice("設定画面の「定型文」で登録してください")
-                else { if (reading.isNotEmpty()) commitCurrent(); flushTextDelete(); currentInputConnection?.commitText(t, 1) }
+                else { if (reading.isNotEmpty()) commitCurrent(); flushEditRuns(); currentInputConnection?.commitText(t, 1) }
             }
         }
         bar.addView(snippetButton, LinearLayout.LayoutParams((44 * dp).toInt(), LinearLayout.LayoutParams.MATCH_PARENT))
@@ -892,9 +892,9 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         body.addView(snippetPanel, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, (4 * 58 * dp).toInt()))
         snippetOpen = false
         emojiPanel = EmojiPanel(this, theme, { emojiCategories },
-            onPick = { e -> flushTextDelete(); currentInputConnection?.commitText(e, 1) },
+            onPick = { e -> flushEditRuns(); currentInputConnection?.commitText(e, 1) },
             onBack = { showEmoji(false) },
-            onSpace = { flushTextDelete(); currentInputConnection?.commitText(" ", 1) },
+            onSpace = { flushEditRuns(); currentInputConnection?.commitText(" ", 1) },
             onDelete = { sendKey(KeyEvent.KEYCODE_DEL) },
         ).apply { visibility = View.GONE }
         body.addView(emojiPanel, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, (4 * 58 * dp).toInt()))
@@ -1168,7 +1168,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         pendingTouch = "${Math.round(dx * 100)},${Math.round(dy * 100)},$dir"
     }
     /** The composition is over (committed whole, dropped or reset): its touches, its log id and its bar notes go. */
-    private fun clearTouches() { touchLog.setLength(0); touchKeys = 0; logIds.endComposition(); clearBarNotes() }
+    private fun clearTouches() { touchLog.setLength(0); touchKeys = 0; logIds.endComposition(); clearBarNotes(); splitMoves.clear() }
 
     private var bsBefore: String? = null
     private var bsDeleted = StringBuilder()
@@ -1200,6 +1200,32 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
     private fun noteTextDelete(text: String, via: TextDeleteRun.Via, correction: Boolean, cursor: Int) {
         if (privateField || !Prefs.loggingEnabled(this)) return
         textDelete.deleted(text, via, correction, System.currentTimeMillis(), cursor)
+    }
+
+    /** Boundary moves in the composition since its last commit (the commit line's split_moves, 1.58). */
+    private val splitMoves = MoveCounts()
+    /** Cursor moves with nothing composed: one "cursor_move" line per run, ended like a text_delete run (1.58). */
+    private val cursorMoves = MoveCounts()
+    /** How the move being handled was made: set by onAction for moveBoundary / moveCursor / jumpToStop. */
+    private var moveKind = "key"
+
+    private fun moveKindOf(a: Action): String? = when (a) {
+        Action.Left, Action.Right -> "key"
+        Action.CursorLeft, Action.CursorRight -> "slide"
+        Action.JumpLeft, Action.JumpRight -> "jump"
+        Action.CursorUp, Action.CursorDown -> "vert"
+        else -> null
+    }
+
+    private fun flushCursorMoves() {
+        val (ts, m) = cursorMoves.take() ?: return
+        logEvent(JSONObject().put("type", "cursor_move").put("ts", ts).put("moves", JSONObject(m)))
+    }
+
+    /** Text or a commit goes in: the runs of deletions and of cursor moves before it are over. */
+    private fun flushEditRuns() {
+        flushTextDelete()
+        flushCursorMoves()
     }
 
     private fun flushTextDelete() {
@@ -1356,8 +1382,8 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         markUnsure = Prefs.markUnsure(this)
         lastCandStart = -1; editorShowsComposing = false
         bsRunOn = false; bsRunText.setLength(0); bsStopAhead = false
-        // a run of deletions left over from the field before (no onFinishInputView came): it ended there
-        flushTextDelete()
+        // runs of deletions / cursor moves left over from the field before (no onFinishInputView came): they ended there
+        flushEditRuns()
         super.onStartInputView(info, restarting)
         // rebuild the view when the theme was switched in settings
         if (::theme.isInitialized && themeKey != Prefs.themeKey(this)) setInputView(onCreateInputView())
@@ -1402,7 +1428,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         notice(null); bin.end()
         bsRunOn = false; bsRunText.setLength(0); bsStopAhead = false
         flushComposeDelete()
-        flushTextDelete()
+        flushEditRuns()
         cursorSliding = false
         liveHoldKana = false
         cursorMover.reset()
@@ -1443,7 +1469,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
     }
 
     override fun onGlide(path: List<GlideDecoder.P>, centers: Map<Char, GlideDecoder.P>, keyWidth: Float, keyHeight: Float) {
-        flushTextDelete()
+        flushEditRuns()
         english.onGlide(path, centers, keyWidth, keyHeight)
     }
 
@@ -1458,7 +1484,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         clearNextWords()
         english.endGlide()
         learner.corrections.endRun()
-        flushTextDelete()
+        flushEditRuns()
         cursorMover.reset()
         dropReason()?.let { dropComposition(it) }
         if (touch != null && mode == Mode.KANA && !privateField && touchKeys < TOUCH_LOG_KEYS) {
@@ -1502,6 +1528,8 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         english.endGlide()
         // anything but ⌫ ends a run of deletions (what it took back is decided before the next conversion)
         if (!deleting && action != Action.Shift) { learner.corrections.endRun(); flushTextDelete() }
+        val move = moveKindOf(action)
+        if (move != null) moveKind = move else if (action != Action.Shift) flushCursorMoves()
         // the user moved the cursor away and the editor dropped our composing region without telling us, or the app
         // ended the composition itself
         dropReason()?.let { dropComposition(it) }
@@ -1712,12 +1740,14 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
                 val next = if (mapped >= reading.length) -1 else mapped
                 if (liveMode) {
                     if (next != cur || (!liveHoldKana && next >= 0)) {
+                        if (next != cur) splitMoves.add("tap", System.currentTimeMillis())
                         cur = next
                         liveHoldKana = next >= 0
                         shownCaret = caret
                         refresh()
                     }
                 } else if (next != cur) {
+                    splitMoves.add("tap", System.currentTimeMillis())
                     cur = next
                     shownCaret = caret
                     refresh()
@@ -1822,7 +1852,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
      */
     private fun dropComposition(reason: String) {
         flushComposeDelete()
-        flushTextDelete()
+        flushEditRuns()
         ComposeDrop.line(reason, reading, shownComposing)?.let { l ->
             logEvent(JSONObject()
                 .put("type", "compose_drop")
@@ -1830,7 +1860,8 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
                 .put("reason", l.reason)
                 .put("reading", l.reading)
                 .apply { l.shown?.let { put("shown", it) } }
-                .put("len", l.len), inComposition = true)
+                .put("len", l.len)
+                .apply { splitMoves.take()?.let { put("split_moves", JSONObject(it.second)) } }, inComposition = true)
         }
         currentInputConnection?.finishComposingText()
         bumpSeq()
@@ -2082,7 +2113,9 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         }
         val ic = currentInputConnection ?: return
         val win = readTextWindow(ic)
-        when (val act = cursorMover.planHorizontal(win, delta, android.os.SystemClock.uptimeMillis())) {
+        val act = cursorMover.planHorizontal(win, delta, android.os.SystemClock.uptimeMillis())
+        if (act != CursorMover.MoveAction.Stay) cursorMoves.add(moveKind, System.currentTimeMillis())
+        when (act) {
             CursorMover.MoveAction.Stay -> Unit
             is CursorMover.MoveAction.SetSelection -> ic.setSelection(act.pos, act.pos)
             is CursorMover.MoveAction.SendDpad -> sendKey(if (act.delta < 0) KeyEvent.KEYCODE_DPAD_LEFT else KeyEvent.KEYCODE_DPAD_RIGHT)
@@ -2097,6 +2130,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         val n = if (dir < 0) DeleteStops.backToStop(win.text.substring(0, win.selStart))
         else DeleteStops.forwardToStop(win.text.substring(win.selEnd))
         if (n == 0) return
+        cursorMoves.add(moveKind, System.currentTimeMillis())
         if (win.offset >= 0) {
             val pos = win.offset + if (dir < 0) win.selStart - n else win.selEnd + n
             ic.setSelection(pos, pos)
@@ -2112,6 +2146,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         val inputType = currentInputEditorInfo?.inputType ?: InputType.TYPE_NULL
         val win = readTextWindow(ic)
         if (cursorMover.canMoveVertical(inputType, win, delta)) {
+            cursorMoves.add(moveKind, System.currentTimeMillis())
             sendKey(if (delta < 0) KeyEvent.KEYCODE_DPAD_UP else KeyEvent.KEYCODE_DPAD_DOWN)
         }
     }
@@ -2131,6 +2166,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         val next = (base + delta).coerceIn(0, n)
         if (next == caret && selected < 0) return
         cur = if (next >= n) -1 else next
+        splitMoves.add(moveKind, System.currentTimeMillis())
         refresh()
     }
 
@@ -2442,7 +2478,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
 
     /** [via]: "tap" (tapped in the bar or the panel) or "select" (picked with the cursor, committed by a key). */
     private fun commitCandidate(i: Int, via: String = "select", finishing: Boolean = false) {
-        flushTextDelete()
+        flushEditRuns()
         if (english.glideMode) { english.replaceGlide(i); return }
         if (english.typeSuggest) { english.acceptSuggestion(i); return }
         val c = candidates.getOrNull(i) ?: return
@@ -2478,7 +2514,7 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         val full = reading.toString()
         val consumedReading = full.substring(0, c.consumed)
         learner.corrections.endRun()
-        flushTextDelete()
+        flushEditRuns()
         // 80 characters are logged (context_long) to try longer zenz contexts later; the engine is given 40
         val beforeLong = ic.getTextBeforeCursor(80, 0)?.toString().orEmpty()
         val before = beforeLong.takeLast(40)
@@ -2502,12 +2538,15 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         learner.trackCompound(full, c, candidates)
         val ts = System.currentTimeMillis()
 
+        // the moves of the boundary before this commit (taken even when nothing is logged: the next commit starts over)
+        val moves = splitMoves.take()
         var entry: CorrectionTracker.Commit? = null
         if (privateField) learner.corrections.typed(c.surface)
         else {
             entry = learner.learn(c, consumedReading, rank, candidates, ts)
             if (Prefs.loggingEnabled(this)) {
-                val top = candidates.firstOrNull { it.consumed == c.consumed }?.surface
+                val topCand = candidates.firstOrNull { it.consumed == c.consumed }
+                val top = topCand?.surface
                 val id = logIds.next()
                 entry.logId = id
                 entry.logComp = logIds.composition
@@ -2535,6 +2574,9 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
                     // showed (the live conversion from 1.27), which an eval must not see (build_predict_eval.py)
                     .put("engine_context", compositionContext)
                 if (beforeLong.length > before.length) ev.put("context_long", beforeLong)
+                // the bucket of Converter.candidates the bar's first came from (top is the bar's, after the kana lead)
+                topCand?.source?.let { ev.put("top_source", it.name) }
+                moves?.let { ev.put("split_moves", JSONObject(it.second)) }
                 if (touchLog.isNotEmpty()) ev.put("touches", touchLog.toString().trimEnd())
                 // which list it came from and what of it was on screen (ConvEval models the bar; this is the phone's)
                 ev.put("bar", when {

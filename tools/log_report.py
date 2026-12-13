@@ -31,7 +31,12 @@ Per group:
   edits                    text that went away without a commit (1.57+): "compose_drop" lines by `reason` with the
                            mean `len` of the reading left, "text_delete" lines by `via` with the chars deleted
                            (`count`), and the number of "correction" / "undo_delete" lines; per 100 commits.
+                           Moves (1.58+): commits with `split_moves` (the boundary moved before them) and the moves
+                           by kind, "cursor_move" lines (runs of cursor moves with nothing composed) by kind.
                            Edit lines carry no `ab`: with --by ab this part is left out.
+  top_source               share of commits by the bucket the bar's first came from (1.58+).
+Before the groups: lines that are not JSON (a cut file ends in half a line) and whether the file ends with the
+"export_end" line that exports have from 1.58 on.
 Lines lacking a field are skipped for that statistic; shown as n/a when nothing is left.
 """
 import argparse, json, sys
@@ -39,11 +44,19 @@ from collections import Counter, defaultdict
 from datetime import datetime
 
 
-EDIT_TYPES = ('compose_drop', 'text_delete', 'correction', 'undo_delete')
+EDIT_TYPES = ('compose_drop', 'text_delete', 'correction', 'undo_delete', 'cursor_move')
 
 
 def is_kana(ch):
     return 'ぁ' <= ch <= 'ゖ' or ch == 'ー' or 'ァ' <= ch <= 'ヺ'
+
+
+def vtuple(v):
+    """'1.58' -> (1, 58), so 1.9 sorts before 1.58; () when there is no version."""
+    try:
+        return tuple(int(x) for x in str(v).split('.'))
+    except ValueError:
+        return ()
 
 
 def pct(n, d):
@@ -53,6 +66,7 @@ def pct(n, d):
 def load(paths):
     rows = []
     for p in paths:
+        broken, last = 0, None
         with open(p, encoding='utf-8') as f:
             for line in f:
                 line = line.strip()
@@ -61,9 +75,15 @@ def load(paths):
                 try:
                     r = json.loads(line)
                 except ValueError:
+                    broken += 1
                     continue
                 if isinstance(r, dict):
                     rows.append(r)
+                    last = r
+        # exports from 1.58 end with an "export_end" line: a file without it (or with half a line) was cut
+        end = 'yes' if last is not None and last.get('type') == 'export_end' else 'no (cut, or exported before 1.58)'
+        print('file %d: lines not JSON: %d, export_end: %s' % (paths.index(p) + 1, broken, end))
+    print()
     return rows
 
 
@@ -174,6 +194,18 @@ def report(name, commits, wrong, edited, min_len, edits=None):
         print('kana_rank: %s (n=%d)' % (', '.join('%s:%d' % ('>=5' if k == 5 else k, h[k]) for k in sorted(h)), len(kr)))
     else:
         print('kana_rank: n/a')
+    ts_ = Counter(str(c['top_source']) for c in commits if 'top_source' in c)
+    print('top_source: %s' % (', '.join('%s %s' % (k, pct(v, sum(ts_.values()))) for k, v in ts_.most_common()) or 'n/a'))
+    # boundary moves before a commit (1.58+: the field is there only when the boundary moved)
+    if any(vtuple(c.get('version')) >= (1, 58) for c in commits):
+        sm = [c['split_moves'] for c in commits if isinstance(c.get('split_moves'), dict)]
+        kinds = Counter()
+        for m in sm:
+            kinds.update({str(k): v for k, v in m.items() if isinstance(v, int)})
+        newer = sum(1 for c in commits if vtuple(c.get('version')) >= (1, 58))
+        print('split_moves: %s of 1.58+ commits; moves: %s' % (pct(len(sm), newer), ', '.join('%s %d' % kv for kv in kinds.most_common()) or 'n/a'))
+    else:
+        print('split_moves: n/a')
     w = sum(1 for c in commits if flagged(c, wrong))
     e = sum(1 for c in commits if flagged(c, edited) and not flagged(c, wrong))
     print('later wrong (deleted>=half or retyped): %s' % pct(w, n))
@@ -211,6 +243,16 @@ def report_edits(edits, n):
     else:
         print('text_delete: n/a')
     print('correction lines: %d, undo_delete lines: %d' % (len(t['correction']), len(t['undo_delete'])))
+    cm = t['cursor_move']
+    if cm:
+        kinds = Counter()
+        for r in cm:
+            if isinstance(r.get('moves'), dict):
+                kinds.update({str(k): v for k, v in r['moves'].items() if isinstance(v, int)})
+        print('cursor_move: %d runs (%s); moves: %s' % (len(cm), per100(len(cm), n),
+                                                       ', '.join('%s %d' % kv for kv in kinds.most_common()) or 'n/a'))
+    else:
+        print('cursor_move: n/a')
 
 
 def main():

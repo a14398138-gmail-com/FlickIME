@@ -62,17 +62,23 @@ class CommitLog(private val context: Context) {
     fun count(): Int = if (file.exists()) file.useLines { it.count { l -> l.isNotBlank() } } else 0
     fun sizeBytes(): Long = if (file.exists()) file.length() else 0
 
-    /** Writes decrypted JSONL; returns number of lines written. */
-    fun exportTo(out: OutputStream): Int {
-        if (!file.exists()) return 0
+    /**
+     * Writes decrypted JSONL and, last, an "export_end" line with the number of lines before it (from 1.58: a file
+     * without it was cut on the way, as a 12/13 export was at exactly 512 KiB). Returns the lines and the bytes written.
+     */
+    fun exportTo(out: OutputStream): Pair<Int, Long> {
         var n = 0
+        var bytes = 0L
         out.bufferedWriter().use { w ->
-            file.forEachLine { line ->
+            fun put(s: String) { w.write(s); w.write("\n"); bytes += s.toByteArray().size + 1 }
+            if (file.exists()) file.forEachLine { line ->
                 if (line.isBlank()) return@forEachLine
-                runCatching { Crypto.decryptLine(line) }.onSuccess { w.write(it); w.write("\n"); n++ }
+                runCatching { Crypto.decryptLine(line) }.onSuccess { put(it); n++ }
             }
+            put(JSONObject().put("type", "export_end").put("ts", System.currentTimeMillis()).put("lines", n)
+                .put("version", BuildConfig.VERSION_NAME).toString())
         }
-        return n
+        return n to bytes
     }
 
     fun clear() { file.delete() }
