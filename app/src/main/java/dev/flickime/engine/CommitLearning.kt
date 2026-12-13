@@ -55,8 +55,9 @@ object CommitLearning {
                     if (weight > 0 || gate > 0) h.learnWhole(consumedReading, c.surface, weight, gate, undo, cfg.predWholeWeight)
                 }
             }
-            // a prediction is learned under the word's own reading (ありが → ありがとう learns ありがとう); it is no
-            // conversion pick, so it leaves a pass penalty of that word in conversions alone
+            // a prediction is learned under the word's own reading (ありが → ありがとう learns ありがとう), at a pick's
+            // weight in both stores (a particle phrase gains no prediction evidence, as everywhere); it was no choice
+            // among conversions, so a pass penalty the word has there stays (predTapCancelsPass)
             c.kind == Candidate.Kind.PREDICTION && c.fullReading != null ->
                 h.learn(
                     c.fullReading, c.surface, undo = undo, cancelPass = conv.config.predTapCancelsPass,
