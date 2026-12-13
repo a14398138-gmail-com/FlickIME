@@ -199,8 +199,10 @@ class CommitLearner(private val host: Host) {
     fun saveHistory() {
         if (!historyDirty) return
         historyDirty = false
-        val text = Engine.converter?.history?.serialize() ?: return
+        val h = Engine.converter?.history ?: return
         val ctx = host.context
-        host.io.execute { HistoryStore.save(ctx, text) }
+        // serialized on io as well, in order with the other writes there: a snapshot taken here before the one-off
+        // clean-up ran (HistoryCleanup, queued on io) could otherwise be written after it and bring back what it took out
+        host.io.execute { HistoryStore.save(ctx, h.serialize()) }
     }
 }

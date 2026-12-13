@@ -432,9 +432,32 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         if (Prefs.zenzEnabled(this)) zenzWorker.execute { Engine.loadZenz(applicationContext) }
         clipHistory.start()
         log = CommitLog(this)
-        worker.execute { runCatching { Engine.get(applicationContext); dev.flickime.engine.JaNumbers.small.size } }
+        worker.execute {
+            runCatching { Engine.get(applicationContext); dev.flickime.engine.JaNumbers.small.size }
+            scheduleHistoryCleanup()
+        }
         // pre-warm English glide dictionary and emoji glyph filtering off the conversion worker
         io.execute { runCatching { Engine.glide(applicationContext) }; runCatching { emojiCategories } }
+    }
+
+    /**
+     * Once (and again whenever the history comes from a version before 1.55), on [io] once the converter is loaded:
+     * takes the particle-ending phrases older versions learned from whole sentences out of the predictions
+     * ([dev.flickime.engine.HistoryCleanup]; history.bin.bak first; conversions keep them).
+     */
+    private fun scheduleHistoryCleanup() {
+        val ctx = applicationContext
+        val conv = Engine.converter ?: return
+        val done = Prefs.historyParticleCleanupDone(ctx) && !conv.history.annexMigrated
+        if (done) return
+        io.execute {
+            runCatching {
+                dev.flickime.engine.HistoryCleanup.runOnce(
+                    conv, HistoryStore.f(ctx), HistoryStore.backup(ctx), done = false,
+                    save = { HistoryStore.save(ctx, it) }, markDone = { Prefs.setHistoryParticleCleanupDone(ctx) },
+                )
+            }
+        }
     }
 
     // ---- floating keyboard (Gboard-style) ----
@@ -1032,7 +1055,8 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         val conv = Engine.converter
         val r = c.fullReading ?: reading.substring(0, c.consumed.coerceAtMost(reading.length))
         val removable = english.typeSuggest || c.kind == Candidate.Kind.PREDICTION ||
-            conv != null && (conv.history.count(r, c.surface) > 0 || conv.userDict.lookup(r).any { it.surface == c.surface })
+            conv != null && (conv.history.count(r, c.surface) > 0 || conv.history.predCount(r, c.surface) > 0 ||
+                conv.userDict.lookup(r).any { it.surface == c.surface })
         v.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
         if (!removable) { notice("「${c.surface}」は普通の変換候補なので消せません（消せるのは予測と学習した語）"); return }
         bin.start(c, v)
@@ -1191,7 +1215,9 @@ class FlickIMEService : InputMethodService(), KeyboardView.Listener {
         val conv = Engine.converter ?: return
         val r = c.fullReading ?: reading.substring(0, c.consumed.coerceAtMost(reading.length))
         if (c.kind == Candidate.Kind.PREDICTION) {
-            conv.history.forget(r, c.surface)
+            // out of the predictions only: what the word taught conversions stays (deleting a learned conversion
+            // candidate below forgets both)
+            conv.history.forgetPrediction(r, c.surface)
             conv.history.block(r, c.surface)
             logRemove(c, "kana", r, "blocked")
             learner.historyDirty = true

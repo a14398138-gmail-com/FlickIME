@@ -107,6 +107,9 @@ object Prefs {
     /** The last id handed to a log line ([dev.flickime.engine.LogIds]). */
     fun logSeq(c: Context) = p(c).getLong("log_seq", 0L)
     fun setLogSeq(c: Context, v: Long) = p(c).edit().putLong("log_seq", v).apply()
+    /** 1.55's one-off clean-up of particle-ending phrases in the history ([dev.flickime.engine.HistoryCleanup]) ran. */
+    fun historyParticleCleanupDone(c: Context) = p(c).getBoolean("history_particle_cleanup", false)
+    fun setHistoryParticleCleanupDone(c: Context) = p(c).edit().putBoolean("history_particle_cleanup", true).apply()
     // floating is remembered per orientation: landscape floats by default, portrait docks
     private fun land(c: Context) =
         c.resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
@@ -185,7 +188,9 @@ object Prefs {
 
 /** Encrypted storage for the learned (reading → surface) history. */
 object HistoryStore {
-    private fun f(c: Context) = File(c.filesDir, "history.bin")
+    fun f(c: Context) = File(c.filesDir, "history.bin")
+    /** The history as it was before [dev.flickime.engine.HistoryCleanup] ran (written once, never replaced). */
+    fun backup(c: Context) = File(c.filesDir, "history.bin.bak")
     fun load(c: Context): String = StoreIo.readText(f(c)) ?: ""
     fun save(c: Context, text: String) { StoreIo.write(f(c), text.toByteArray()) }
     fun clear(c: Context) { StoreIo.clear(f(c)) }

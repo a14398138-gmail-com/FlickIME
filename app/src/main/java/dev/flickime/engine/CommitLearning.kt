@@ -2,7 +2,8 @@ package dev.flickime.engine
 
 /**
  * Commit learning rules shared by the IME and log-replaying evaluators:
- * accepted sentence segmentation (skipping invalid kana spans), predictions under full reading,
+ * accepted sentence segmentation (skipping invalid kana spans; the whole sentence for conversions, and for
+ * predictions lightly and never when it ends in a particle), predictions under full reading,
  * short plain kana, penalties on passed-over top candidates, and adjacent word pairs.
  */
 object CommitLearning {
@@ -26,6 +27,11 @@ object CommitLearning {
         val segs = c.segments
         // a slip repair (いぎす → いきます) is learned under the reading it was meant as, not under the typo
         val meant = repairedReading(conv, c, consumedReading)
+        // a phrase ending in a particle that no dictionary lists (私は, 猫が) is no completion to offer, however it was
+        // committed: once conversions learned 私は whole, the next わたしは converts to it as one word, or a sentence's
+        // segments join a word and its particle (zenz's alignment). Conversions still learn it.
+        val keepPP = conv.config.predParticlePhrases
+        fun predWeight(r: String, s: String, w: Int) = if (!keepPP && HistoryCleanup.particlePhrase(conv, r, s)) 0 else w
         when {
             // (1) a whole sentence: learn every word in it, lightly
             c.kind == Candidate.Kind.SENTENCE && segs != null && segs.size >= 2 -> {
@@ -33,18 +39,31 @@ object CommitLearning {
                 for ((len, surf) in segs) {
                     if (off + len > consumedReading.length) break
                     val r = consumedReading.substring(off, off + len)
-                    if (conv.worthLearning(r, surf)) h.learn(r, surf, weight = 1, undo = undo)
+                    if (conv.worthLearning(r, surf)) h.learn(r, surf, weight = 1, undo = undo, predWeight = predWeight(r, surf, 1))
                     off += len
                 }
-                if (consumedReading.length <= 10) h.learn(consumedReading, c.surface, undo = undo)
+                // the whole sentence (UserHistory.learnWhole): for conversions as before 1.55, one-offs and particle
+                // endings too (it is picked as a whole the next time it is typed: leaving those out lost 8 first places
+                // over the logs, HANDOFF 1.55); as a prediction lightly (a one-off is a word seen inside a sentence,
+                // twice a pick: ConverterConfig.predWholeWeight), and never when it ends in a particle / auxiliary /
+                // mark (私は, 今日も: 1.54 offered those after one commit)
+                val cfg = conv.config
+                if (consumedReading.length <= 10) {
+                    val particleEnd = endsInFunctionWord(conv, segs, consumedReading)
+                    val weight = if (particleEnd && !cfg.sentenceWholeParticleEnd) 0 else cfg.sentenceWholeWeight
+                    val gate = if (particleEnd && !cfg.predWholeParticleEnd) 0 else cfg.predWholeMin
+                    if (weight > 0 || gate > 0) h.learnWhole(consumedReading, c.surface, weight, gate, undo, cfg.predWholeWeight)
+                }
             }
-            // a prediction is learned under the word's own reading (ありが → ありがとう learns ありがとう)
-            c.kind == Candidate.Kind.PREDICTION && c.fullReading != null -> h.learn(c.fullReading, c.surface, undo = undo)
+            // a prediction is learned under the word's own reading (ありが → ありがとう learns ありがとう); it is no
+            // conversion pick, so it leaves a pass penalty of that word in conversions alone
+            c.kind == Candidate.Kind.PREDICTION && c.fullReading != null ->
+                h.learn(c.fullReading, c.surface, undo = undo, cancelPass = conv.config.predTapCancelsPass)
             // plain kana committed with ⏎: only short ones mean "I want hiragana here"; a long one is usually
             // forced (the cursor moved away), so it teaches nothing and does not join the word pairs either
             rank < 0 && consumedReading.length > 6 -> return emptyList()
-            meant != null -> h.learn(meant, c.surface, undo = undo)
-            else -> h.learn(consumedReading, c.surface, undo = undo)
+            meant != null -> h.learn(meant, c.surface, undo = undo, predWeight = predWeight(meant, c.surface, 2))
+            else -> h.learn(consumedReading, c.surface, undo = undo, predWeight = predWeight(consumedReading, c.surface, 2))
         }
         // (3) a deliberate pick below the top: the top one gets a small penalty
         if (rank >= 1 && c.kind != Candidate.Kind.PREDICTION) {
@@ -82,6 +101,34 @@ object CommitLearning {
             conv.slipRepair(consumedReading, wide = wide)?.takeIf { it.sentence.surface == c.surface }?.let { return it.reading }
         }
         return null
+    }
+
+    /** Particles / auxiliaries a sentence may end in that make it no set phrase (私は, 行くけど, 今日も). */
+    val FUNCTION_TAILS: Set<String> = setOf(
+        "は", "が", "を", "に", "で", "と", "も", "へ", "や", "の", "か", "ね", "よ", "わ", "さ", "だ", "な",
+        "から", "まで", "けど", "って", "のに", "ので", "より", "など", "とか", "だけ", "しか", "ぞ", "ぜ", "よね", "かな",
+        "には", "では", "とは", "にも", "でも", "けれど", "けれども",
+    )
+
+    /** One-kana particles a learned phrase may end in ([HistoryCleanup]). */
+    const val PARTICLE_CHARS = "はがをにでともへやの"
+
+    private fun isMark(s: String) = s.isNotEmpty() && s.all { it in "。、！？!?，．,.…〜～ー・」』）)" }
+
+    /**
+     * Does the sentence [segs] of [reading] end in a particle, an auxiliary like だ / な or a sentence mark? The last
+     * word left in kana as one of [FUNCTION_TAILS], or a last word that is no dictionary word and ends in a one-kana
+     * particle (zenz's alignment can join 私は into one piece).
+     */
+    fun endsInFunctionWord(conv: Converter, segs: List<Pair<Int, String>>, reading: String): Boolean {
+        val total = segs.sumOf { it.first }
+        if (segs.isEmpty() || total != reading.length) return false
+        val (len, surf) = segs.last()
+        val r = reading.substring(reading.length - len)
+        if (isMark(surf)) return true
+        if (surf == r && surf in FUNCTION_TAILS) return true
+        return surf.length >= 2 && surf != r && surf.last() in PARTICLE_CHARS && r.last() == surf.last() &&
+            !conv.isDictionaryWord(r, surf)
     }
 
     /** The words of an accepted sentence that are worth learning (also as word pairs). */

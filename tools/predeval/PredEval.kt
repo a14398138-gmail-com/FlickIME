@@ -49,6 +49,13 @@ object PredEval {
         var zqTaps = 0; var zqTargets = 0
         // times the bar showed next words (zq_shown) and how many of those were tapped (zq_prec = zq_taps / zq_shown)
         var zqShown = 0; var zqOpp = 0 // zq_fill = zq_shown / moments right after a commit
+        // the bar while typing: views with a prediction in sight (pred_views), predictions tapped from them (pred_taps,
+        // pred_rate = taps / views), and views showing a learned phrase ending in a particle (pp_views, pp_items:
+        // HistoryCleanup.particlePhrase, 私は / 今日も, the noise 1.54's whole-sentence learning put in the bar)
+        // pred_items: predictions on screen, summed over views; wh1_items / wh1_taps: those that are a sentence committed
+        // whole just once so far (UserHistory.wholeCount == 1), and how often one was tapped (a one-off's precision)
+        var predViews = 0; var predTaps = 0; var ppViews = 0; var ppItems = 0
+        var predItems = 0; var wh1Items = 0; var wh1Taps = 0; var ppTaps = 0
         /**
          * Simulated key presses for entering [surface] (reading [reading]) after [ctx0], on the 12-key pad:
          * one press per kana, plus one per ゛ / ゜ / 小 (じ = し + ゛), and the candidates are looked at after
@@ -78,12 +85,21 @@ object PredEval {
                 for ((si, typed) in states.withIndex()) {
                     cost++
                     if (si < states.size - 1) {
-                        val pick = shownOf(conv.candidates(typed, ctx)).filter {
+                        val shownNow = shownOf(conv.candidates(typed, ctx))
+                        val preds = shownNow.filter { it.kind == Candidate.Kind.PREDICTION && it.fullReading != null }
+                        if (preds.isNotEmpty()) predViews++
+                        predItems += preds.size
+                        wh1Items += preds.count { conv.history.wholeCount(it.fullReading!!, it.surface) == 1 }
+                        val pp = preds.count { HistoryCleanup.particlePhrase(conv, it.fullReading!!, it.surface) }
+                        if (pp > 0) { ppViews++; ppItems += pp }
+                        val pick = shownNow.filter {
                             it.kind == Candidate.Kind.PREDICTION && it.fullReading != null && r.startsWith(it.fullReading) &&
                                 sf.startsWith(it.surface) && Kana.keyStates(it.fullReading).size > si + 1 // saves presses
                         }.maxByOrNull { it.fullReading!!.length }
                         if (pick != null) {
-                            cost++
+                            cost++; predTaps++
+                            if (conv.history.wholeCount(pick.fullReading!!, pick.surface) == 1) wh1Taps++
+                            if (HistoryCleanup.particlePhrase(conv, pick.fullReading!!, pick.surface)) ppTaps++
                             r = r.substring(pick.fullReading!!.length); sf = sf.substring(pick.surface.length); ctx += pick.surface
                             zeroQuery = true // the tap committed it: the bar shows the next words
                             continue@outer
@@ -139,7 +155,8 @@ object PredEval {
         out?.writeText(detail.toString())
         fun pct(a: Int, b: Int) = "%.1f%%".format(100.0 * a / maxOf(b, 1))
         return ("PREDEVAL split=$split targets=$targets ksr=${"%.1f%%".format(100.0 * (simBase - simCost) / simBase)} ksr_new=${"%.1f%%".format(100.0 * (newBase - newCost) / maxOf(newBase, 1))} new=${pct(newTargets, targets)} saved=${pct(saved, keys)} hit=${pct(hit, targets)} first1=${pct(first1, targets)} " +
-            "conv1=${pct(conv1, targets)} zq=${pct(zqTargets, targets)} zq_taps=$zqTaps zq_shown=$zqShown zq_fill=${pct(zqShown, zqOpp)} zq_prec=${pct(zqTaps, zqShown)} time=${(System.nanoTime() - t0) / 1_000_000}ms")
+            "conv1=${pct(conv1, targets)} zq=${pct(zqTargets, targets)} zq_taps=$zqTaps zq_shown=$zqShown zq_fill=${pct(zqShown, zqOpp)} zq_prec=${pct(zqTaps, zqShown)} " +
+            "pred_views=$predViews pred_taps=$predTaps pred_rate=${pct(predTaps, predViews)} pp_views=$ppViews pp_items=$ppItems pp_taps=$ppTaps pred_items=$predItems wh1_items=$wh1Items wh1_taps=$wh1Taps time=${(System.nanoTime() - t0) / 1_000_000}ms")
 
     }
 

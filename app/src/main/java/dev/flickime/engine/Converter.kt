@@ -1703,6 +1703,10 @@ class Converter(
     fun worthLearning(reading: String, surface: String): Boolean =
         surface != reading || dict.range(reading, 0, reading.length) != null || userDict.lookup(reading).isNotEmpty()
 
+    /** Is [surface] a headword for [reading] in the system dictionary or the user dictionary? */
+    fun isDictionaryWord(reading: String, surface: String): Boolean =
+        reading.isNotEmpty() && (dict.entry(reading, 0, reading.length, surface) >= 0 || userDict.lookup(reading).any { it.surface == surface })
+
     /** Dictionary-only Viterbi (no language model); for comparisons. */
     fun viterbiPath(reading: String): List<Pair<Int, String>> =
         if (reading.isEmpty()) emptyList() else synchronized(this) { toSegments(viterbi(build(reading))) }
@@ -1776,13 +1780,14 @@ class Converter(
      */
     private fun repeatedPrediction(reading: String): Candidate? {
         if (repeatPredPicks <= 0 || reading.length < repeatPredMinLen) return null
-        val comps = history.completions(reading, 30)
+        val comps = history.completions(reading, 30, withPass = config.predWithPass)
         if (comps.isEmpty()) return null
         var total = 0
         var best: Pair<String, String>? = null
         var bestCount = 0
         for ((r, sf, _) in comps) {
-            val c = history.count(r, sf)
+            // the prediction evidence (UserHistory.completions): a sentence that ends in a particle (私は) never has any
+            val c = history.predCount(r, sf)
             total += c
             if (c > bestCount && r.length - reading.length >= repeatPredSaved && !history.isBlocked(r, sf)) { bestCount = c; best = r to sf }
         }
@@ -1817,13 +1822,14 @@ class Converter(
     }
 
     private val historyJumpMinLen get() = config.historyJumpMinLen
+    private val reorderPredictions get() = config.reorderPredictions
 
     /**
      * Within each group of candidates covering the same reading length, things the user picked
      * before come first (any kind: words, English, symbols, katakana) and things they passed over
      * move a few places down; the groups themselves keep their order.
      */
-    private fun reorder(list: List<Candidate>, reading: String, ranked: List<Sentence> = emptyList()): List<Candidate> {
+    internal fun reorder(list: List<Candidate>, reading: String, ranked: List<Sentence> = emptyList()): List<Candidate> {
         if (history.isEmpty()) return list
         val groups = LinkedHashMap<Int, MutableList<Int>>()
         list.forEachIndexed { i, c -> groups.getOrPut(c.consumed) { ArrayList() }.add(i) }
@@ -1837,9 +1843,15 @@ class Converter(
         val zenzBySurface = if (leadZenz != null) HashMap<String, Float>(ranked.size * 2).apply {
             for (s in ranked) if (!s.zenz.isNaN()) putIfAbsent(s.surface, s.zenz)
         } else null
-        for ((len, slots) in groups) {
+        for ((len, groupSlots) in groups) {
             val r = reading.substring(0, len)
-            if (!history.has(r)) { slots.forEach { out[it] = list[it] }; continue }
+            if (!history.has(r)) { groupSlots.forEach { out[it] = list[it] }; continue }
+            // predictions are no conversions: unless [reorderPredictions], they keep the places the slot plan gave them
+            // and the learned conversions move among the other places of the group
+            val slots = if (reorderPredictions) groupSlots
+            else groupSlots.filter { list[it].kind != Candidate.Kind.PREDICTION }.also { conv ->
+                if (conv.size < groupSlots.size) groupSlots.forEach { if (list[it].kind == Candidate.Kind.PREDICTION) out[it] = list[it] }
+            }
             // picked before: to the front (most picked first); passed over: a few places down per penalty.
             // The sorted members go back into the slots the group held, so groups of different lengths
             // stay interleaved the way candidates() laid them out.
@@ -1925,7 +1937,7 @@ class Converter(
         fun plausible(p: Candidate): Boolean {
             val fr = p.fullReading!!
             return lm == null || lm.knows(p.surface, fr) ||
-                history.count(fr, p.surface) > 0 || userDict.lookup(fr).any { w -> w.surface == p.surface }
+                history.predCount(fr, p.surface) > 0 || userDict.lookup(fr).any { w -> w.surface == p.surface }
         }
         fun sentence(s: Sentence) = Candidate(s.surface, n, Candidate.Kind.SENTENCE, s.segments)
         // a slip repaired: the one zenz finds natural enough once it has ranked the reading; otherwise the narrow
@@ -2070,7 +2082,7 @@ class Converter(
                     if (t.wordReading.length < tail.length + 2) return@firstOrNull false
                     val known = lm.unigramCost(t.word, t.wordReading)
                     val exact = words(tail, 3)
-                    if (exact.isEmpty()) known >= 0 || history.count(t.wordReading, t.word) > 0
+                    if (exact.isEmpty()) known >= 0 || history.predCount(t.wordReading, t.word) > 0
                     else if (known < 0) false
                     else {
                         var minExact = Int.MAX_VALUE
@@ -2087,7 +2099,7 @@ class Converter(
                 } ?: return@sequence
                 yieldAll(tailCandidates(listOf(t), n))
             },
-            S.OWN_PRED to preds.asSequence().filter { history.count(it.fullReading!!, it.surface) > 0 || userDict.lookup(it.fullReading).any { w -> w.surface == it.surface } },
+            S.OWN_PRED to preds.asSequence().filter { history.predCount(it.fullReading!!, it.surface) > 0 || userDict.lookup(it.fullReading).any { w -> w.surface == it.surface } },
             S.DICT_PRED to preds.asSequence(),
             // the best sentences with one word converted differently, for when only that word is wrong
             S.RECONVERT to sequence {
@@ -2307,10 +2319,12 @@ class Converter(
         // added 0.1 ksr but cost 0.1 of one-action commits
 
         val alts = Kana.lastKanaForms(reading)
-        alts.flatMap { history.completions(it, limit) }.sortedByDescending { it.third }.forEach { (r, s, _) -> add(r, s) }
+        val withPass = config.predWithPass
+        alts.flatMap { history.completions(it, limit, withPass = withPass) }.sortedByDescending { it.third }.forEach { (r, s, _) -> add(r, s) }
         alts.flatMap { userDict.completions(it).take(limit) }.forEach { (r, s) -> add(r, s) }
         // from the third kana, also words the user wrote only inside longer sentences so far (weight 1): two at most
-        if (reading.length >= 3) alts.flatMap { history.completions(it, limit, minWeight = 1) }.sortedByDescending { it.third }
+        if (reading.length >= 3 && config.predSentenceWords) alts.flatMap { history.completions(it, limit, minWeight = 1, withPass = withPass) }
+            .sortedByDescending { it.third }
             .filter { it.second !in out && !history.isBlocked(it.first, it.second) }.take(2).forEach { (r, s, _) -> add(r, s) }
         if (reading.length >= 2) {
             val best = sentences(reading, context).firstOrNull()
@@ -2418,7 +2432,7 @@ class Converter(
             val headConv = sentences(head, context).firstOrNull()?.surface ?: continue
             val alts = Kana.lastKanaForms(tail)
             // own words first (by how much they are used), then dictionary words
-            alts.flatMap { history.completions(it, 4) }.sortedByDescending { it.third }.take(2)
+            alts.flatMap { history.completions(it, 4, withPass = config.predWithPass) }.sortedByDescending { it.third }.take(2)
                 .forEach { (r, sf, _) -> res.add(Tail(head + r, headConv + sf, s, r, sf) to 0) }
             if (!tailOwnOnly) dictPredictions(tail).take(2).forEach { (r, sf, cost) -> res.add(Tail(head + r, headConv + sf, s, r, sf) to cost) }
         }

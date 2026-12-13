@@ -292,6 +292,38 @@ data class ConverterConfig(
     val repeatPredSaved: Int = 2,
     val repeatPredMinLen: Int = 2,
     /**
+     * A whole sentence of two words or more (10 kana at most) teaches conversions this weight ([UserHistory.learnWhole];
+     * 0 = not learned), also when it ends in a particle / auxiliary / mark ([sentenceWholeParticleEnd]). Logs (zenz on,
+     * 12/04 dev / test, 12/08 dev / test, 12/09 test): weight 1 and no particle endings lost 9 first places (8 net),
+     * particle endings at weight 2 left out 8, weight 1 with them 2 (HANDOFF 1.55); as before 1.55.
+     */
+    val sentenceWholeWeight: Int = 2,
+    val sentenceWholeParticleEnd: Boolean = true,
+    /**
+     * A whole sentence gains prediction evidence from its [predWholeMin]-th commit (0 = never), [predWholeWeight] per
+     * commit (2 = a pick, as before 1.55; 1 = a word seen inside a sentence: after one commit it is offered from the
+     * third kana in the two slots for those, after two like a pick), one ending in a particle / auxiliary / mark only
+     * if [predWholeParticleEnd] ([CommitLearning.endsInFunctionWord]). Logs (12/04 dev / test, 12/08 dev / test,
+     * 12/09 test): one-off sentences shown 2725 -> 569 times and tapped 4.0 -> 8.6% of them, prediction taps
+     * 1349 -> 1365; gate 2 at weight 2 tapped 1334, weight 2 at once 1355 with one-offs tapped 4.0% (HANDOFF 1.55).
+     */
+    val predWholeMin: Int = 1,
+    val predWholeWeight: Int = 1,
+    val predWholeParticleEnd: Boolean = false,
+    /**
+     * A phrase ending in a one-kana particle that no dictionary lists ([HistoryCleanup.particlePhrase]: 私は, 猫が) gains
+     * prediction evidence when committed as one word or as a sentence's segment (before 1.55 it did).
+     */
+    val predParticlePhrases: Boolean = false,
+    /** Completions count conversion pass penalties too (before 1.55: a passed-over word could drop out of them). */
+    val predWithPass: Boolean = false,
+    /** From the third kana, up to two words seen only inside sentences (prediction weight 1) are offered. */
+    val predSentenceWords: Boolean = true,
+    /** A prediction tap clears the word's pass penalty in conversions (before 1.55 it did). */
+    val predTapCancelsPass: Boolean = false,
+    /** Learned conversions moving forward in the bar push the predictions among them down too (as before 1.55). */
+    val reorderPredictions: Boolean = true,
+    /**
      * A dictionary word in capitals that en.tsv writes with small letters too: en.tsv's spelling takes its place and the
      * capitals follow it (CHROME -> Chrome, CHROME). Logs (zenz on, 12/04 / 12/08 / 12/09): replacing the capitals
      * outright lost a partial commit written in capitals (12/08 test), and also moving capitals after an all-lowercase
@@ -396,6 +428,16 @@ data class ConverterConfig(
                 repeatPredShare = env("EVAL_REPEAT_PRED_SHARE")?.toFloat() ?: d.repeatPredShare,
                 repeatPredSaved = env("EVAL_REPEAT_PRED_SAVED")?.toInt() ?: d.repeatPredSaved,
                 repeatPredMinLen = env("EVAL_REPEAT_PRED_MIN_LEN")?.toInt() ?: d.repeatPredMinLen,
+                sentenceWholeWeight = env("EVAL_SENT_WHOLE_W")?.toInt() ?: d.sentenceWholeWeight,
+                sentenceWholeParticleEnd = env("EVAL_SENT_WHOLE_PARTICLE")?.let { it == "1" } ?: d.sentenceWholeParticleEnd,
+                predWholeMin = env("EVAL_PRED_WHOLE_MIN")?.toInt() ?: d.predWholeMin,
+                predWholeWeight = env("EVAL_PRED_WHOLE_W")?.toInt() ?: d.predWholeWeight,
+                predWholeParticleEnd = env("EVAL_PRED_WHOLE_PARTICLE")?.let { it == "1" } ?: d.predWholeParticleEnd,
+                predParticlePhrases = env("EVAL_PRED_PARTICLE_WORDS")?.let { it == "1" } ?: d.predParticlePhrases,
+                predWithPass = env("EVAL_PRED_WITH_PASS")?.let { it == "1" } ?: d.predWithPass,
+                predSentenceWords = env("EVAL_PRED_SENT_WORDS")?.let { it == "1" } ?: d.predSentenceWords,
+                predTapCancelsPass = env("EVAL_PRED_TAP_CANCEL")?.let { it == "1" } ?: d.predTapCancelsPass,
+                reorderPredictions = env("EVAL_REORDER_PRED")?.let { it == "1" } ?: d.reorderPredictions,
                 capsToEnglish = env("EVAL_CAPS")?.let { it == "1" } ?: d.capsToEnglish,
             )
         }
