@@ -169,6 +169,22 @@ class CommitLearningTest {
         assertEquals(900, old.history.score("きかい", "機会"))
     }
 
+    @Test fun predictionTapOnParticlePhraseLeavesTheAnnexAlone() {
+        val conv = freshConv()
+        val h = conv.history
+        val pred = Candidate("私は", 4, Candidate.Kind.PREDICTION, fullReading = "わたしは")
+        CommitLearning.learn(conv, pred, "わた", 0)
+        // the conversion keeps the tap as before (a prediction tap is a deliberate pick)
+        assertEquals(2, h.count("わたしは", "私は"))
+        // but it is no completion to offer: the particle-ending phrase stays out of the annex
+        assertEquals(0, h.predCount("わたしは", "私は"))
+        assertTrue(h.completions("わた", 10, minWeight = 1).none { it.second == "私は" })
+        // the knob every other path honours: predParticlePhrases keeps it
+        val pp = freshConv().also { it.config = it.config.copy(predParticlePhrases = true) }
+        CommitLearning.learn(pp, pred, "わた", 0)
+        assertEquals(2, pp.history.predCount("わたしは", "私は"))
+    }
+
     @Test fun cleanupTakesParticlePhrasesOutOfPredictionsOnceWithBackup() {
         val conv = freshConv()
         val h = conv.history

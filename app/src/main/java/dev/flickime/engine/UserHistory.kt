@@ -341,17 +341,24 @@ class UserHistory {
     }
 
     /**
-     * Drops this word from the prediction annex only (it stops being offered as a completion until the user picks
-     * it again); what it taught conversions stays. Returns whether it had prediction evidence.
+     * Drops this word from the prediction annex only (it stops being offered as a completion or a next word until
+     * the user picks it again); what it taught conversions stays. Returns whether it had prediction evidence.
      */
     @Synchronized fun forgetPrediction(reading: String, surface: String): Boolean =
         forgetPredictionLocked(reading, surface).also { predVersion++ }
 
+    /** Called under this object's lock only ([forgetPrediction], [forget]). */
     private fun forgetPredictionLocked(reading: String, surface: String): Boolean {
         val k = key(reading, surface)
         val had = pred.remove(k) != null
         wholes.remove(k)
         syncPred(reading, surface)
+        // the next-word predictions it is part of (きかい after 今日) go too: syncNext reads nexts, so drop the entries
+        // first and let it see nothing (it then takes the rest out of nextByFirst, and the empty w1 with it)
+        val rest = "$reading\t$surface"
+        val firsts = nextByFirst.filterValues { it.containsKey(rest) }.keys.toList()
+        nexts.keys.removeAll { it.endsWith("\t$rest") }
+        for (w1 in firsts) syncNext(w1, rest)
         return had
     }
 

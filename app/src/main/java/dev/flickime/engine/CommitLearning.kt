@@ -58,7 +58,10 @@ object CommitLearning {
             // a prediction is learned under the word's own reading (ありが → ありがとう learns ありがとう); it is no
             // conversion pick, so it leaves a pass penalty of that word in conversions alone
             c.kind == Candidate.Kind.PREDICTION && c.fullReading != null ->
-                h.learn(c.fullReading, c.surface, undo = undo, cancelPass = conv.config.predTapCancelsPass)
+                h.learn(
+                    c.fullReading, c.surface, undo = undo, cancelPass = conv.config.predTapCancelsPass,
+                    predWeight = predWeight(c.fullReading, c.surface, 2),
+                )
             // plain kana committed with ⏎: only short ones mean "I want hiragana here"; a long one is usually
             // forced (the cursor moved away), so it teaches nothing and does not join the word pairs either
             rank < 0 && consumedReading.length > 6 -> return emptyList()

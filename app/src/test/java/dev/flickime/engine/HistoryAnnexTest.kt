@@ -59,6 +59,31 @@ class HistoryAnnexTest {
         assertEquals(450, h.score("きかい", "機会"))
     }
 
+    /** B2: forgetting a prediction takes the next-word predictions it is part of with it, and nothing else. */
+    @Test fun forgetPredictionDropsTheNextWordsItIsPartOf() {
+        val h = UserHistory()
+        h.learn("きかい", "機会")
+        h.learnNext("今日", "きかい", "機会")
+        h.learnNext("これ", "きかい", "機会")
+        h.learnNext("今日", "あめ", "雨")
+        assertEquals(1, h.next("今日", "きかい", "機会"))
+        assertEquals(1, h.next("これ", "きかい", "機会"))
+
+        assertTrue(h.forgetPrediction("きかい", "機会"))
+        assertEquals(0, h.next("今日", "きかい", "機会"))
+        assertEquals(0, h.next("これ", "きかい", "機会"))
+        assertTrue(!h.hasNexts("これ"))
+        // what 今日 taught besides this word stays, and it is still a next-word source
+        assertEquals(1, h.next("今日", "あめ", "雨"))
+        assertTrue(h.hasNexts("今日"))
+        // the entries went too, not just the lookup: nothing is saved for them
+        assertTrue(h.serialize().lineSequence().none { it.startsWith("q\t今日\tきかい\t機会\t") })
+        h.learnNext("今日", "きかい", "機会")
+        assertEquals(1, h.next("今日", "きかい", "機会"))
+        // conversions keep what they learned
+        assertEquals(2, h.count("きかい", "機会"))
+    }
+
     @Test fun annexIsSavedAndOlderVersionsSkipIt() {
         val h = UserHistory()
         h.learn("ぎっとはぶ", "GitHub")
