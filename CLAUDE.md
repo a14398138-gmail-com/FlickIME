@@ -9,7 +9,7 @@
 ## Current State (`main` @ v1.54)
 - Single-user Android Japanese flick IME (target device: POCO F7).
 - Pure Kotlin conversion/glide engine lives under `app/src/main/java/dev/flickime/engine/`; UI/IME service lives under `app/src/main/java/dev/flickime/`.
-- Unit tests (`testDebugUnitTest`): 152 tests (142 passed, 10 host-gated `ZenzTest` skips when `ZENZ_LIB` / `ZENZ_MODEL` are unset, 0 failures).
+- Unit tests (`testDebugUnitTest`): 164 tests (154 passed, 10 host-gated `ZenzTest` skips when `ZENZ_LIB` / `ZENZ_MODEL` are unset, 0 failures).
 - v1.37 added next-word (zero query) predictions after a commit: `UserHistory` `nexts` table (separate from conversion `pairs`), `Converter.nextWords`, `PredEval` zero-query taps (`zq=`). v1.38 offers particles / auxiliaries as next words too (`nextWordFilter = 0`; setting `next_word_particles` switches back to 1).
 - v1.39 repairs a kana typed on a neighbouring key (same flick, `KeySlips`) and わ ⇄ ゛ slips, and lets zenz judge slip repairs with the reading as it was meant (`Converter.zenzSlipShow = -1` second place, `zenzSlipFirst = 3` first place; narrow n-gram repairs stay as before). Measure with `tools/predeval/slip.sh` (`SLIP_KINDS`, `SLIP_DUMP`).
 - v1.40 lets zenz choose among the best 3 slip repairs (`Converter.zenzSlipCandidates`) and also repairs another flick of the same key (`flickSlipPenalty = 2000`, zenz verdict only). The last committed word as the n-gram's left context (`Converter.leftWord`, `leftContext`) is wired up but off: no gain with zenz. `SLIP_DUMP` lines carry each repair's kind for offline sweeps. It also fixes the missed-゛ position shifting past text typed after it (`Converter.missedAfterEdit`) and clears the slip-repair caches when the history changes.
